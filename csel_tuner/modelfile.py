@@ -1,9 +1,11 @@
 """The text model file (collmodel/6, extension .model): the reader and writer.
 
-A collmodel/6 file holds the same units as a collmodel/5 JSON file (model.py), as line-oriented
-text that grep, diff, less and awk can read and a user can annotate:
+A collmodel/6 file holds model units (model.py; the units of the older collmodel/5 JSON files, which
+tools/convert_legacy.py converts) as line-oriented text that grep, diff, less and awk can read and
+a user can annotate:
 
     collmodel/6 created=2026-11-22T10:00:00Z
+    include base.model sha256=9f86d081...   # another model file's units, before any @unit
     @unit coll=bcast datatype=byte launch=host variant={}
     sizes 1 2 4 8
     domain {"N":[1,8],"ppn":[1,12],"m":[1,8]}
@@ -45,6 +47,11 @@ algorithm's measurements, numbered from 0 in the order of first use; a file with
 is one whose measurements all ran at the CVAR defaults. pre: N ppn ok(1/0) job msg, msg the rest of
 the line.
 
+include: a path (a bare word, or a JSON string for one with blanks), relative to the including
+file, and optionally sha256=<hex> of its bytes; only before the first @unit. read() leaves
+includes to model.ModelFile.load, which resolves them and lets later units override earlier
+ones; loads() refuses a file with includes unless the caller takes them (read_all).
+
 Jobs and inner files belong to the unit: a job measures many algorithms and an inner selection can
 serve several. An @algo section holds what belongs to one algorithm: its catalog entry (info, absent
 for an algorithm only prechecked), its fit and its records. Records keep their order within an
@@ -66,18 +73,29 @@ def is_text_model(head):
     return head.lstrip()[:len(MAGIC)] == MAGIC.encode()
 
 
-def read(path):
-    """The units (as collmodel/5 unit dicts, for model.Model.from_dict) and the created stamp of a
-    .model file, gzipped or not."""
+def _text(path):
     raw = open(path, "rb").read()
     if raw[:2] == b"\x1f\x8b":
         raw = gzip.decompress(raw)
-    return loads(raw.decode(), path)
+    return raw.decode()
 
 
-def write(path_or_file, units, created):
-    """units: collmodel/5 unit dicts (Model.to_dict)."""
-    text = dumps(units, created)
+def read(path):
+    """The units (as collmodel/5 unit dicts, for model.Model.from_dict) and the created stamp of a
+    .model file, gzipped or not; ParseError for a file with includes (see read_all)."""
+    return loads(_text(path), path)
+
+
+def read_all(path):
+    """The units and the include lines ([{"path", "sha256"}], unresolved) of a .model file."""
+    includes = []
+    units, _ = loads(_text(path), path, includes)
+    return units, includes
+
+
+def write(path_or_file, units, created, includes=()):
+    """units: collmodel/5 unit dicts (Model.to_dict); includes: [{"path", "sha256"}]."""
+    text = dumps(units, created, includes)
     if hasattr(path_or_file, "write"):
         path_or_file.write(text)
     else:
@@ -88,10 +106,13 @@ def write(path_or_file, units, created):
 # ---- writer --------------------------------------------------------------
 
 
-def dumps(units, created):
+def dumps(units, created, includes=()):
     out = ["%s created=%s" % (MAGIC, created),
            "# meas: N ppn m wall_us job flags(a: anchor, g: growth, p<k>: params k) inner t_us...",
            "# pre: N ppn ok job msg"]
+    for inc in includes:
+        out.append(" ".join(["include", _path_word(inc["path"])]
+                            + (["sha256=" + _sha(inc["sha256"])] if inc.get("sha256") else [])))
     for u in units:
         out += _unit_lines(u)
     return "\n".join(out) + "\n"
@@ -115,6 +136,23 @@ def _name(s, what):
     if not s or any(c.isspace() for c in s):
         raise ValueError("%s %r: a name in a .model file must be non-empty and have no blanks" % (what, s))
     return s
+
+
+_SHA = re.compile(r"^[0-9a-f]{64}$")
+
+
+def _sha(h):
+    if not _SHA.match(str(h)):
+        raise ValueError("sha256 %r: 64 lowercase hex digits" % h)
+    return h
+
+
+def _path_word(p):
+    """A path as a bare word, or as JSON where it has blanks or starts like JSON."""
+    p = str(p)
+    if not p or "\n" in p:
+        raise ValueError("include path %r" % p)
+    return _js(p) if any(c.isspace() for c in p) or p[0] in "\"{[" else p
 
 
 def _lay(n, ppn):
@@ -226,8 +264,8 @@ class ParseError(ValueError):
     pass
 
 
-def loads(text, path="<model>"):
-    """[unit dict], created."""
+def loads(text, path="<model>", includes=None):
+    """[unit dict], created; the include lines appended to includes (a list), else refused."""
     lines = text.split("\n")
     if lines and lines[-1] == "":
         lines.pop()
@@ -274,7 +312,13 @@ def loads(text, path="<model>"):
         key, rest = (line.split(None, 1) + [""])[:2]
         f = rest.split()
         try:
-            if key == "@unit":
+            if key == "include":
+                if units:
+                    fail("include after a @unit (includes come first)")
+                if includes is None:
+                    fail("a file with includes (read it with model.ModelFile.load)")
+                includes.append(_include(rest, fail))
+            elif key == "@unit":
                 u = _new_unit(_keyvals(rest, fail))
                 units.append(u)
                 alg = None
@@ -296,6 +340,23 @@ def loads(text, path="<model>"):
     if created is None:
         raise ParseError("%s: empty, not a %s file" % (path, MAGIC))
     return [_finish(u, path) for u in units], created
+
+
+def _include(rest, fail):
+    """'PATH [sha256=HEX]' -> {"path", "sha256"}."""
+    s = rest.strip()
+    if s.startswith('"'):
+        p, end = json.JSONDecoder().raw_decode(s)
+        s = s[end:]
+    else:
+        p, _, s = s.partition(" ")
+    rest = s.split()
+    if not p or len(rest) > 1 or (rest and not rest[0].startswith("sha256=")):
+        fail("include takes PATH [sha256=HEX]")
+    h = rest[0][len("sha256="):] if rest else None
+    if h is not None and not _SHA.match(h):
+        fail("include %s: sha256 %r is not 64 lowercase hex digits" % (p, h))
+    return {"path": p, "sha256": h}
 
 
 def _keyvals(text, fail):

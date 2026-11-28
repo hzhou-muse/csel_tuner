@@ -114,7 +114,8 @@ def test_merge():
 
 
 def test_carry_model_units():
-    """collmodel --model A --out B: B gets the run's unit and A's other units (B's own win)."""
+    """collmodel --model A --out B: B includes A and holds the run's unit and its own (which
+override A's)."""
     from importlib.machinery import SourceFileLoader
     collmodel = SourceFileLoader("collmodel", os.path.join(REPO, "bin", "collmodel")).load_module()
     with tempfile.TemporaryDirectory() as tmp:
@@ -124,6 +125,8 @@ def test_carry_model_units():
         collmodel.save_unit(b, unit("bcast", t=3.0), a)
         f = ModelFile.load(b)
         assert sorted(u.op for u in f.units) == ["bcast", "ibcast", "scan"]
+        assert [i["path"] for i in f.includes] == ["a.model"] and sorted(u.op for u in f.local) == ["bcast", "scan"]
+        assert len(f.overrides) == 2
         assert f.get(default_tags("bcast")).measurements[0]["t_us"] == [3.0]
         assert f.get(default_tags("scan")).measurements[0]["t_us"] == [7.0]
 

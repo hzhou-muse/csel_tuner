@@ -13,7 +13,7 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, REPO)
 COLLMODEL = os.path.join(REPO, "bin", "collmodel")
 
-from csel_tuner.model import Model  # noqa: E402
+from csel_tuner.model import Model, ModelFile  # noqa: E402
 
 
 def have_data():
@@ -55,6 +55,8 @@ def test_add_algorithm_matches_one_shot():
         run("--model", m4, "--algs", "circ_graph", "--out", m5)
         run("--algs", four + ",circ_graph", "--budget-node-h", "1", "--out", once)
         a, b = Model.load(m4), Model.load(m5)
+        f5 = ModelFile.load(m5)         # m5 includes m4 and holds the grown unit, which overrides m4's
+        assert [i["path"] for i in f5.includes] == ["m4.json"] and len(f5.local) == 1 and len(f5.overrides) == 1
         assert set(b.curves["circ_graph"]) == set(a.measured_layouts())
         added = b.runs[-1]
         assert added["mode"] == "add" and added["algs"] == ["circ_graph"] and added["anchors"]["points"] > 0
@@ -98,6 +100,7 @@ def test_add_layouts_and_resume():
                           sorted(json.dumps({k: v for k, v in x.items() if k != "job"}, sort_keys=True)
                                  for x in Model.load(p).measurements))
         assert same(m2) == same(cut)
+        assert ModelFile.load(cut).includes == ModelFile.load(m2).includes
         r = run("--model", m1, "--algs", "circ_graph", "--out", m1, check=False)
         assert r.returncode != 0 and "must not be the --model file" in r.stderr
 
