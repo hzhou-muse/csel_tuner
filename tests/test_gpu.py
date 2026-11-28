@@ -90,6 +90,13 @@ def leaves(obj):
     return out
 
 
+def convert_legacy(argv):
+    from importlib.machinery import SourceFileLoader
+    cv = SourceFileLoader("convert_legacy", os.path.join(REPO, "tools", "convert_legacy.py")).load_module()
+    with redirect_stdout(io.StringIO()):
+        cv.main(argv)
+
+
 def colltree(argv):
     from importlib.machinery import SourceFileLoader
     ct = SourceFileLoader("colltree", os.path.join(REPO, "bin", "colltree")).load_module()
@@ -111,14 +118,6 @@ def test_model_mem_roundtrip():
         path = os.path.join(tmp, "d.json")
         device_model().save(path)
         assert Model.load(path).mem == "device"
-        # a collmodel/4 file: its mem field, and host from before the field existed
-        d = dict(Model.load(path).to_dict(), format="collmodel/4", op="bcast", mem="device")
-        del d["tags"]
-        json.dump(d, open(path, "w"))
-        assert Model.load(path).mem == "device"
-        del d["mem"]
-        json.dump(d, open(path, "w"))
-        assert Model.load(path).mem == "host"
 
 
 def test_merge():
@@ -231,7 +230,7 @@ def test_no_gpu_coll_collective():
         for path, m in ((h, host_model()), (g, fast)):
             d = m.to_dict()
             d["tags"] = dict(d["tags"], coll="gatherv")
-            json.dump({"format": "collmodel/5", "units": [d]}, open(path, "w"))
+            Model.from_dict(d).save(path)
         text = colltree([h, g, "--out", t, "--node-aware"])
         assert "gatherv: no gpu_coll in MPICH" in text, text
         out = json.load(open(t))
@@ -269,7 +268,8 @@ def test_only_unique_trees():
 
 
 def test_old_names():
-    """A model recorded when the condition was named gpu still loads, as gpu_local."""
+    """A model recorded when the condition was named gpu still loads, as gpu_local (a JSON model of
+that time, converted)."""
     with tempfile.TemporaryDirectory() as tmp:
         h, g, t = (os.path.join(tmp, x) for x in ("h.json", "g.json", "t.json"))
         host_model().save(h)
@@ -277,7 +277,9 @@ def test_old_names():
         for u in d["units"]:
             u["conditions"] = ["hierarchical", "gpu", "gpu_coll"]
             u["algorithms"]["buffer_swap"]["restrictions"] = ["gpu"]
-        json.dump(d, open(g, "w"))
+        old = os.path.join(tmp, "old.json")
+        json.dump(d, open(old, "w"))
+        convert_legacy([old, "--out", g])
         assert Model.load(g).conditions == BITS
         colltree([h, g, "--out", t, "--node-aware"])
         assert "name=bcast-intra-main" in json.load(open(t))

@@ -1,8 +1,8 @@
 """The model file: units of measurements with their provenance, and the fits derived from them.
-Written as collmodel/6 text (.model, modelfile.py); the JSON files of collmodel/5 (and /4, one unit
-each) are read.
+Written and read as collmodel/6 text (.model, modelfile.py), the only format; older JSON files
+(collmodel/3, /4, /5) convert once with tools/convert_legacy.py.
 
-    f = ModelFile.load("models.model")    # every unit (a collmodel/4 file is one unit)
+    f = ModelFile.load("models.model")    # every unit
     m = f.unit({"coll": "bcast"})         # the one unit these tags select
     m = Model.load("bcast.model")         # the same, for a file of one unit (or Model.load(path, sel))
     m.predict("binomial", 8, 96)          # log2 T at every grid size
@@ -37,9 +37,7 @@ from .kinds import canon_condition, datatype, is_v, run_variant
 from .restrict import infer_mask, mem_known
 from .single import LayoutModel
 
-FORMAT = "collmodel/6"          # the text .model file (modelfile.py); the only format written
-FORMAT_V5 = "collmodel/5"       # JSON, read only
-FORMAT_V4 = "collmodel/4"       # JSON of one unit, read only
+FORMAT = "collmodel/6"          # the text .model file (modelfile.py); the only format (older: tools/convert_legacy.py)
 FIT_VERSION = 2          # 2: the penalty a(m) of each algorithm stored; 1 refits it on load
 
 
@@ -49,13 +47,6 @@ def default_tags(coll, launch="host", inplace=False, counts="uniform"):
     if is_v(coll):
         tags["counts"] = counts
     return tags
-
-
-def v4_tags(d):
-    """A collmodel/4 file's tags: its op and mem, and inplace/counts from its last job that has them
-    (collmodel --inplace and --counts came shortly before collmodel/5)."""
-    job = next((j for j in reversed(d["data"]["jobs"]) if "inplace" in j or "counts" in j), {})
-    return default_tags(d["op"], d.get("mem", "host"), bool(job.get("inplace")), job.get("counts") or "uniform")
 
 
 def tag_key(tags):
@@ -155,7 +146,8 @@ class Model:
 
     @classmethod
     def from_dict(cls, d, path="", tags=None):
-        """A unit of a collmodel/5 file, or a whole collmodel/4 file (with tags given)."""
+        """A unit from its dict (modelfile.read; tags given: those of a collmodel/4 file, for
+        tools/convert_legacy.py)."""
         tags = tags or d["tags"]
         conditions = [canon_condition(c) for c in d["conditions"]]
         for info in d["algorithms"].values():
@@ -180,7 +172,7 @@ class Model:
         return self
 
     def to_dict(self):
-        """The unit's entry in a collmodel/5 file."""
+        """The unit as a dict, what modelfile.dumps writes (the unit of a collmodel/5 file)."""
         r = lambda v: [round(float(x), 6) for x in v]
         rn = lambda v: None if v is None else r(v)
         for a, cs in self.curves.items():
@@ -390,7 +382,8 @@ class ModelFile:
     @staticmethod
     def format_of(path):
         """The format of the file at path: "collmodel/6" (also gzipped), the "format" of a JSON
-        file, or None for another file; OSError if it cannot be read."""
+        file (an older model file: tools/convert_legacy.py), or None for another file; OSError if
+        it cannot be read."""
         from . import modelfile
         with open(path, "rb") as f:
             head = f.read(64)
@@ -406,16 +399,11 @@ class ModelFile:
     def load(cls, path):
         from . import modelfile
         fmt = cls.format_of(path)
-        if fmt == FORMAT:
-            units, _ = modelfile.read(path)
-            return cls([Model.from_dict(u, path) for u in units])
-        d = json.load(open(path))
-        if fmt == FORMAT_V4:
-            return cls([Model.from_dict(d, path, v4_tags(d))])
-        if fmt != FORMAT_V5:
-            raise ValueError("%s: not a model file (format %s; convert collmodel/3 with bin/collmodel --import)"
-                             % (path, fmt))
-        return cls([Model.from_dict(u, path) for u in d["units"]])
+        if fmt != FORMAT:
+            raise ValueError("%s: %s; the tools read only %s: convert it once with tools/convert_legacy.py"
+                             % (path, "a %s file" % fmt if fmt else "not a model file", FORMAT))
+        units, _ = modelfile.read(path)
+        return cls([Model.from_dict(u, path) for u in units])
 
     def save(self, path):
         """Always as collmodel/6 text, whatever the path's extension."""

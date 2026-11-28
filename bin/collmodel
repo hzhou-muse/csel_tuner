@@ -63,11 +63,8 @@ that those inner calls cannot run a compositional algorithm themselves:
 Its measurements record the file (by hash, the content kept in the model);
 adding it again with another file replaces its curves.
 
-Convert collmodel/3 files of earlier versions, each with the journal of
-its run (a stage-2 file needs the stage-1 tuning file it ran with):
-
-    bin/collmodel --import bcast_s1.json:s1.log --import bcast_s2.json:s2.log --inner-selection F1.json \\
-        --out bcast.model
+Model files of earlier formats (the JSON collmodel/3, /4 and /5) convert once with
+tools/convert_legacy.py; this tool reads only collmodel/6.
 
 Device buffers (--mem device; mpisrv built with make GPU=..., one GPU per
 rank, launched with MEM=device through launch/config.sh) make a model of
@@ -164,8 +161,7 @@ from csel_tuner.algos import GENERAL, Catalog  # noqa: E402
 from csel_tuner.kinds import RECIPES, classify, is_device, is_rooted, is_v  # noqa: E402
 from csel_tuner.layouts import axis_values, size_grid  # noqa: E402
 from csel_tuner.stages import Stages  # noqa: E402
-from csel_tuner.model import (FORMAT, FORMAT_V4, FORMAT_V5, Model, ModelFile, default_tags, file_hash,  # noqa: E402
-                              tag_key, tag_str)
+from csel_tuner.model import FORMAT, Model, ModelFile, default_tags, file_hash, tag_key, tag_str  # noqa: E402
 from csel_tuner.model import inner_text as inner_text_of  # noqa: E402
 from csel_tuner.multi import Builder2, MultiSampler, known_sampler  # noqa: E402
 from csel_tuner.params import load_maps, model_maps, theta_of_req  # noqa: E402
@@ -1279,18 +1275,22 @@ _out_files = {}
 
 def save_unit(path, unit, base=None):
     """Put the unit into the model file at path, keeping the file's other units (an existing
-    collmodel/4, /5 or /6 file; any other file there is replaced) and adding those of the --model
-    file base that it lacks, so a run that adds to a model keeps its other units."""
+    collmodel/6 file; a JSON model file there is refused, any other file is replaced) and adding
+    those of the --model file base that it lacks, so a run that adds to a model keeps its other units."""
     f = _out_files.get(path)
     if f is None:
         f = ModelFile()
         try:
-            if ModelFile.format_of(path) in (FORMAT, FORMAT_V5, FORMAT_V4):
-                f = ModelFile.load(path)
+            fmt = ModelFile.format_of(path)
         except OSError:
-            pass
-        except ValueError as e:
-            print(f"warning: {path}: {e}; replacing it", file=sys.stderr)
+            fmt = None
+        if fmt == FORMAT:
+            try:
+                f = ModelFile.load(path)
+            except ValueError as e:
+                print(f"warning: {path}: {e}; replacing it", file=sys.stderr)
+        elif fmt is not None:
+            sys.exit(f"--out {path}: a {fmt} file; convert it with tools/convert_legacy.py or choose another --out")
         old = f.get(unit.tags)
         if old is not None:
             print(f"{path}: replacing its unit {tag_str(unit.tags)}", file=sys.stderr)
@@ -1325,98 +1325,6 @@ def merge(a):
     print(f"{a.out}: {len(out.units)} units: " + "; ".join(tag_str(u.tags) for u in out.units))
 
 
-# ---- import of collmodel/3 ---------------------------------------------------
-
-def import_v3(a):
-    """collmodel/3 files (stage 1, then stage 2) and their journals into one model."""
-    model = None
-    for spec in a.import_:
-        path, _, log = spec.partition(":")
-        d = json.load(open(path))
-        if d.get("format") != "collmodel/3":
-            sys.exit(f"--import {path}: not a collmodel/3 file")
-        op = d["what"].split("-")[0]
-        stage2 = d.get("stage") == 2
-        if model is None:
-            if stage2:
-                sys.exit(f"--import {path}: a stage-2 file comes after its stage-1 file")
-            n_hi, p_hi = d["domain"]["N"][1], d["domain"]["ppn"][1]
-            layouts = [(n, q) for n, q, _ in d["layout_masks"]] or \
-                [(n, q) for n in axis_values(n_hi) for q in axis_values(p_hi) if n * q > 1]
-            model = Model(op, d["sizes"], layouts, d["domain"], d["conditions"])
-            model.left_out = d.get("left_out", [])
-            model.notes += ["precheck: " + n for n in d.get("precheck_notes", [])]
-        elif d["conditions"] != model.conditions:
-            sys.exit(f"--import {path}: other restrictions than the stage-1 file")
-        inner = None
-        if stage2:
-            if not a.inner_selection:
-                sys.exit(f"--import {path}: a stage-2 file needs --inner-selection (the stage-1 tuning file)")
-            inner = model.add_inner_file(open(a.inner_selection).read())
-        for name, x in d["algorithms"].items():
-            if name == "auto":
-                continue
-            model.algorithms[name] = {"leaf": x["leaf"], "restrictions": x["restrictions"], "mask": x["mask"],
-                                      "inner": x.get("inner", [])}
-        model.masks = {(n, q): mk for n, q, mk in d["layout_masks"]}
-        # journal: jobs, measurements, prechecks
-        base = len(model.jobs)
-        if log:
-            jobs = -1
-            for line in open(log):
-                try:
-                    r = json.loads(line)
-                except ValueError:
-                    break
-                if "job" in r:
-                    model.add_job(dict(r["job"], end=r["time"], inner_selection=inner, imported_from=log))
-                    jobs += 1
-                    continue
-                if "req" not in r or jobs < 0:
-                    continue
-                req, rep, job = r["req"], r["rep"], base + jobs
-                model.jobs[job]["end"] = r["time"]
-                alg = req_alg(req, op)
-                n, q = req["p"] // req["ppn"], req["ppn"]
-                if req.get("probe"):
-                    model.add_precheck(job, alg, n, q, rep["status"] == "ok", rep.get("msg", ""))
-                elif rep.get("status") == "ok" and alg != "auto":
-                    model.add_measurement(job, alg, n, q, req["m"], rep["t_us"], rep["wall_us"],
-                                          inner=inner if model.is_compositional(alg) else None,
-                                          anchor=req.get("tag") == "anchor", growth=req.get("tag") == "growth")
-        else:
-            print(f"--import {path}: no journal; the model has its curves but no measurements", file=sys.stderr)
-            model.add_job({"imported_from": path, "inner_selection": inner})
-        if not any(p for p in model.prechecks if p["job"] >= base):
-            for n, q, ok in d.get("feasible", []):
-                for name in d["algorithms"]:
-                    if name != "auto":
-                        model.add_precheck(base, name, n, q, name in ok, "")
-        # curves: each (algorithm, layout) from the set of the layout's own mask, else set 0 (as
-        # store_curves); a stage-2 set's "auto" (the stage-1 file's choice) is not an algorithm
-        pick = {}
-        for x in d["sets"]:
-            mask = x["mask"]
-            for name in x["algs"]:
-                if name == "auto":
-                    continue
-                mod = x["model"]
-                one = mod["models"][name] if "models" in mod else mod["model"]    # a one-algorithm set: collmodel/1
-                for c in one["layouts"]:
-                    lay = (c["N"], c["ppn"])
-                    rank = 0 if model.masks.get(lay, 0) == mask else 1 if mask == 0 else 2
-                    if (name, lay) not in pick or rank < pick[(name, lay)][0]:
-                        pick[(name, lay)] = (rank, c["log2_t"])
-                if stage2 and model.is_compositional(name):
-                    model.fit_inner[name] = inner
-        for (name, lay), (_, c) in pick.items():
-            model.set_curve(name, lay, c)
-        model.runs.append({"mode": "import", "from": path, "journal": log or None, "meta": d.get("meta")})
-    save_unit(a.out, model, a.model)
-    print(f"{a.out}: {len(model.algorithms)} algorithms, {len(model.measured_layouts())} layouts, "
-          f"{len(model.measurements)} measurements, {len(model.jobs)} jobs")
-
-
 # ---- main ----------------------------------------------------------------------
 
 def parse_args(argv):
@@ -1442,7 +1350,7 @@ def parse_args(argv):
                     "collmodel/1 JSON file): this run's unit goes into it, replacing a unit with the same tags; "
                     "its other units stay, and those of --model it lacks are added")
     ap.add_argument("--model", metavar="MODEL", help="add to this run's unit (the one with its tags: --op, "
-                    "--inplace, --counts, --mem) in this model file (collmodel/4, /5 or /6): the algorithms of "
+                    "--inplace, --counts, --mem) in this model file (collmodel/6): the algorithms of "
                     "--algs that it does not have, and the layouts of --layouts")
     ap.add_argument("--layouts", metavar="NxPPN,...", help="with --model: layouts of this allocation, also beyond "
                     "the model's, at which to measure its algorithms: those --algs names if it has them, else all, "
@@ -1473,11 +1381,8 @@ def parse_args(argv):
     ap.add_argument("--merge", action="append", default=[], metavar="MODEL",
                     help="combine the units of these model files into --out (a unit in two files must be the "
                     "same)")
-    ap.add_argument("--convert", dest="merge", action="append", metavar="MODEL",
-                    help="write a model file (e.g. a collmodel/4 or /5 JSON file) as collmodel/6 text to --out "
-                    "(--merge of one file)")
-    ap.add_argument("--import", dest="import_", action="append", default=[], metavar="MODEL3[:JOURNAL]",
-                    help="convert collmodel/3 files (stage 1, then stage 2) with their journals into --out")
+    ap.add_argument("--convert", "--import", dest="legacy", action="append", default=[], metavar="MODEL",
+                    help=argparse.SUPPRESS)
     ap.add_argument("--catalog", metavar="PATH", help="the build's src/mpi/coll/coll_algorithms.txt: "
                     "restriction sets, with a precheck")
     ap.add_argument("--compositional", help="when creating a model: algorithms to leave for later, "
@@ -1541,7 +1446,9 @@ def parse_args(argv):
         ap.error("--out is required (except with --plan)")
     if a.out and not a.out.endswith(".model") and not (a.alg and not a.algs):
         print(f"warning: --out {a.out}: a model file is collmodel/6 text; name it *.model", file=sys.stderr)
-    if a.import_ or a.merge:
+    if a.legacy:
+        ap.error("--convert and --import moved to tools/convert_legacy.py (OLD... --out NEW.model)")
+    if a.merge:
         return a
     if a.plan:
         if not a.catalog:
@@ -1700,8 +1607,6 @@ def main(argv=None):
         return merge(a)
     if a.plan:
         return plan(a)
-    if a.import_:
-        return import_v3(a)
     t_job = time.time()
     signal.signal(signal.SIGTERM, on_sigterm)
     many = len(a.units) > 1

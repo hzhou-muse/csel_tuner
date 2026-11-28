@@ -1,5 +1,6 @@
-"""Model files of several units (collmodel/5): tags, selection, the round trip, collmodel/4 files
-read as one unit, put() replacing by tags, collmodel --merge, and the fit cache (the stored penalty)."""
+"""Model files of several units: tags, selection, the round trip, JSON files refused (they convert
+with tools/convert_legacy.py, test_convert.py), put() replacing by tags, collmodel --merge, and the
+fit cache (the stored penalty)."""
 import json
 import os
 import subprocess
@@ -10,8 +11,8 @@ import numpy as np
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, REPO)
-from csel_tuner.model import (FORMAT, FORMAT_V5, Model, ModelFile, default_tags, parse_sel, tag_str,  # noqa: E402
-                              tags_match)
+from csel_tuner import modelfile  # noqa: E402
+from csel_tuner.model import FORMAT, Model, ModelFile, default_tags, parse_sel, tag_str, tags_match  # noqa: E402
 
 
 def unit(coll, inplace=False, counts="uniform", mem="host", t=1.0):
@@ -44,9 +45,13 @@ def test_file():
         assert ModelFile.format_of(path) == FORMAT
         g = ModelFile.load(path)
         assert [u.tags for u in g.units] == [u.tags for u in f.units]
-        v5 = os.path.join(tmp, "m.json")      # a collmodel/5 JSON file is read as before
-        json.dump({"format": FORMAT_V5, "units": [u.to_dict() for u in f.units]}, open(v5, "w"))
-        assert [u.to_dict() for u in ModelFile.load(v5).units] == [u.to_dict() for u in g.units]
+        v5 = os.path.join(tmp, "m.json")      # a collmodel/5 JSON file: refused, naming the converter
+        json.dump({"format": "collmodel/5", "units": [u.to_dict() for u in f.units]}, open(v5, "w"))
+        try:
+            ModelFile.load(v5)
+            assert False
+        except ValueError as e:
+            assert "collmodel/5" in str(e) and "tools/convert_legacy.py" in str(e), e
         u = g.unit({"inplace": 1})
         assert u.op == "allreduce" and u.mem == "host" and np.allclose(u.curves["ring"][(1, 2)], [1, 2])
         assert Model.load(path, {"coll": "bcast"}).mem == "device"
@@ -61,22 +66,6 @@ def test_file():
         assert not g.put(unit("scan")) and len(g.units) == 4
 
 
-def test_v4():
-    """A collmodel/4 file is one unit; inplace and counts come from its jobs."""
-    with tempfile.TemporaryDirectory() as tmp:
-        path = os.path.join(tmp, "v4.json")
-        d = unit("alltoallv", True, "linear").to_dict()
-        del d["tags"]
-        d.update(format="collmodel/4", op="alltoallv", mem="host")
-        d["data"]["jobs"] = [{"start": 0, "inplace": True, "counts": "linear"}]
-        json.dump(d, open(path, "w"))
-        m = Model.load(path)
-        assert m.tags == default_tags("alltoallv", "host", True, "linear")
-        d["data"]["jobs"] = [{"start": 0}]
-        json.dump(d, open(path, "w"))
-        assert Model.load(path).tags == default_tags("alltoallv")
-
-
 def test_fit_cache():
     """The penalty a(m) is stored: a loaded model predicts as the fresh fit did, without fit_a; a
     changed curve drops it; a file of fit version 1 (no penalty) refits on load."""
@@ -89,9 +78,9 @@ def test_fit_cache():
     fresh = m.predict("ring", 1, 10)
     assert m.penalty["ring"][True] is not None
     with tempfile.TemporaryDirectory() as tmp:
-        path = os.path.join(tmp, "m.json")
-        d = {"format": FORMAT_V5, "units": [m.to_dict()]}
-        json.dump(d, open(path, "w"))
+        path = os.path.join(tmp, "m.model")
+        d = {"units": [m.to_dict()]}
+        modelfile.write(path, d["units"], "T")
         assert d["units"][0]["fit"]["version"] == 2 and d["units"][0]["fit"]["penalty"]["ring"]["inter"] is None
         fit_a, single.LayoutModel.fit_a = single.LayoutModel.fit_a, None     # fails if called
         try:
@@ -103,7 +92,7 @@ def test_fit_cache():
         assert "ring" not in g.penalty
         d["units"][0]["fit"]["version"] = 1
         del d["units"][0]["fit"]["penalty"]
-        json.dump(d, open(path, "w"))
+        modelfile.write(path, d["units"], "T")
         assert np.allclose(Model.load(path).predict("ring", 1, 10), fresh)
 
 
@@ -143,7 +132,6 @@ if __name__ == "__main__":
     test_carry_model_units()
     test_tags()
     test_file()
-    test_v4()
     test_fit_cache()
     test_merge()
     print("ok")
