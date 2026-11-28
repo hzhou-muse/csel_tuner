@@ -320,8 +320,10 @@ predicted regret of choosing a at point i):
 
 ## 8. File formats
 
-**Model files** (collmodel/6 text, `*.model`; the JSON collmodel/5, /4
-and the one-algorithm collmodel/1): see [model_file.md](model_file.md).
+**Model files** (collmodel/6 text, `*.model`, the only format the tools
+read, which may include other model files; the one-algorithm collmodel/1;
+the JSON collmodel/3 to /5 of earlier versions convert with
+`tools/convert_legacy.py`): see [model_file.md](model_file.md).
 
 **Tuning JSON:** CSEL subtrees, the restriction sets (`name=bcast-intra-0`,
 ...), loaded with `MPIR_CVAR_COLL_SELECTION_JSON_FILE`; each replaces MPICH's
@@ -596,11 +598,10 @@ MPICH's default, per restriction set (e.g. single-node / multi-node).
 
 ## 12. Incremental models and batch strategies
 
-Status (2026-10-31): implemented (`csel_tuner/model.py`, `bin/collmodel
---model / --layouts / --colls / --launch / --merge / --import`, `bin/colltree`
-on collmodel/5, written as collmodel/6 text since 2026-11-22) and tested on the replay and in local
-functional runs,
-except `--refit` and continuing the layout loop when adding (§13).
+Status (2026-11-28): implemented (`csel_tuner/model.py`, `bin/collmodel
+--model / --layouts / --colls / --launch / --merge`, `bin/colltree`; collmodel/6 text since
+2026-11-22, the only format since 2026-11-28, with includes, §12.5) and tested on the replay and
+in local functional runs, except `--refit` and continuing the layout loop when adding (§13).
 
 **Principle.** Two tools around one model file, and the plan of what to
 measure when outside both:
@@ -675,7 +676,7 @@ order, keyed by the exact request, with probes and error replies mixed in,
 and replays only in order up to the first miss. A merged, deduplicated
 table with provenance is what sampling and fitting need, and one file is
 also what moves between clusters and kits. Existing collmodel/3 models
-import from their journals.
+convert from their journals (`tools/convert_legacy.py`).
 
 ### 12.2 collmodel: measure into a model
 
@@ -726,8 +727,9 @@ import from their journals.
   launch kind, each unit with its own journal, budget (`--budget-h`) and a
   `done` record, so `--resume` skips finished units and a killed job loses
   at most the unit in progress. All go into one `--out` file, which keeps
-  its other units and gets those of `--model` it lacks; `--merge` combines
-  files from split jobs (a unit in two files must be the same).
+  its other units and includes the `--model` file (§12.5); `--merge`
+  combines files from split jobs into one self-contained file (a unit in
+  two files must be the same).
 - **Leaf parameters.** mpisrv's info record lists the global int and enum
   CVARs; each algorithm with `extra_params` records the values of its
   parameters' CVARs (model_file.md), which colltree writes into the leaves.
@@ -842,6 +844,45 @@ execution plan (the repo's batch skill); an orchestration tool may follow
 once they settle. Validation stays part of every strategy: the same
 algorithm can cost differently by how it is selected (§10), which no model
 of forced measurements predicts.
+
+### 12.5 Includes: a run replaces only what it remeasured
+
+A campaign grows step by step: an initial run over the whole collection,
+then reruns or expansions of a few collectives or algorithms, then param
+map calibrations, each followed by new trees. Writing each step as a whole
+new model means rewriting every unit it did not touch (hundreds of MB for a
+large collection), and splitting the model into a file per collective
+instead runs into colltree refusing a unit given in two files and
+`--unit`/`--colls` applying to every file alike.
+
+So a model file may **include** others (model_file.md, "Includes") and
+hold only the units its run measured. `collmodel --model X --out Y` writes
+Y as `include X` plus the run's units; colltree, given Y, builds from every
+unit of X with Y's in place of X's. The rules are kept small on purpose:
+
+- **One format.** Includes, overrides and local units live in one reader
+  and writer; the JSON formats of earlier versions left the library for a
+  standalone converter, so the main code has one path and a converted file
+  gives the tools exactly what the JSON file gave them.
+- **Override by whole unit**, keyed by all the tags. A unit is
+  self-contained (§12.1: its jobs, inner selection files, runs), so
+  replacing it whole never leaves a unit with measurements of one job and
+  fits of another; merging algorithms or layouts across files would. A run
+  that adds to a unit writes the whole grown unit (`--model` reads the old
+  one), so nothing is lost by replacing.
+- **Later wins**, in a fixed order (depth-first, includes in order, then
+  the file's own units), so a file reads the same wherever it is loaded.
+- **No silent overrides.** Every replacement is reported with both files,
+  and a change of MPICH library between the two units is a warning: a
+  rerun on another MPICH is legitimate, but mixing units measured on two
+  libraries in one tuning file should be a decision, not an accident.
+- **Pinned includes.** `collmodel` writes the included file's sha256, so a
+  base changed after a rerun was written against it is an error rather
+  than a different model. Paths are relative to the including file, so a
+  directory of files moves as a whole.
+- **Writing keeps the structure.** A tool that changes a file writes its
+  include lines and its own units only; `--merge` is the one way to
+  flatten, for a self-contained file to archive or hand over.
 
 ## 13. Limitations and next steps
 

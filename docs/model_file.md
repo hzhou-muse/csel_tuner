@@ -8,7 +8,11 @@ it. This document is its format reference; why the file is shaped this way
 `csel_tuner/modelfile.py` (its docstring has the full grammar) and
 `csel_tuner/model.py`.
 
-## collmodel/6 (the format written)
+## collmodel/6 (the only format)
+
+The library and every tool read and write only collmodel/6; files of
+earlier versions convert once with `tools/convert_legacy.py` (below).
+
 
 A model file is a list of units, each one model of one collective measured
 one way (design.md §12.1), named by its **tags**:
@@ -27,6 +31,7 @@ diff, less and awk read it and a user can annotate it:
 
 ```
 collmodel/6 created=2026-11-22T10:00:00Z
+include base.model sha256=5e8f...  # another model file's units (below)
 @unit coll=allreduce variant={"builtin_op":1,"commutative":1,"inplace":0} datatype=int launch=host
 sizes 1 2 3 4 ...
 domain {"N":[1,8],"ppn":[1,12],"m":[1,67108864]}
@@ -67,8 +72,9 @@ meas 2 4 262144 812.5 0 p0 - 101.2 100.9 101.4
 - Numbers are written as JSON writes them: an integer, or a decimal with a
   point or an exponent (`nan` and `inf` are refused).
 - A layout is `NxPPN`: nodes x ranks per node, e.g. `2x4`.
-- A file is a header, then units; a unit is an `@unit` line, its unit
-  lines, then its `@algo` sections. A gzipped file reads as it is.
+- A file is a header, its `include` lines, then units; a unit is an
+  `@unit` line, its unit lines, then its `@algo` sections. A gzipped file
+  reads as it is.
 
 ### Header
 
@@ -78,6 +84,53 @@ meas 2 4 262144 812.5 0 p0 - 101.2 100.9 101.4
 
 The writer adds two comment lines after it that name the columns of `meas`
 and `pre`.
+
+### Includes
+
+| Line | Syntax | Meaning |
+|---|---|---|
+| `include` | `include PATH [sha256=HEX]` | the units of another collmodel/6 file; only before the first `@unit` |
+
+`PATH` is relative to the including file (or absolute), a bare word, or a
+JSON string for a path with blanks. `sha256` is the 64 hex digits of the
+included file's bytes; when given, a file that no longer matches is an
+error (it changed after the include was written). A file without includes
+is self-contained, as before.
+
+**Resolution.** Includes are read depth-first in their order (an included
+file's own includes first); a cycle is an error, and so is a missing file
+or the same unit twice in one file. A file included twice (a diamond) is
+read twice and counts once.
+
+**Override by whole unit.** The units are keyed by their tags (all of
+them: `coll`, `variant`, `datatype`, `counts`, `launch`, `kind`). A later
+unit replaces an earlier one with the same tags as a whole: a later
+include's over an earlier include's, the file's own units over every
+included one. Nothing within a unit is merged (no algorithm or layout is
+taken from the replaced unit). The unit keeps the position of the first
+one with its tags.
+
+**No silent overrides.** The loader records for every unit the file it came
+from and, for each override, which file's unit it replaced. colltree,
+collmodel and algoparam print one line per override on stderr:
+
+```
+override: bcast datatype=byte launch=host from rerun.model replaces the unit of e2e.model
+```
+
+and a warning when the two units' jobs record other MPICH libraries (the
+`library` of their jobs, `MPI_Get_library_version`; nothing is compared
+when either unit lacks it).
+
+**Writing.** A loaded file keeps its include lines and its own (local)
+units apart: saving it writes the include lines as they were and the local
+units only, so a change never copies the included units. A unit a tool adds
+becomes local (overriding an included one with its tags). `collmodel
+--model X --out Y` writes Y as `include X sha256=...` plus the units the
+run measured (Y holds the run's whole unit: X's data of that unit and the
+new measurements); a later job on Y (`--resume`, more `--colls`) keeps the
+include and replaces Y's local units. `collmodel --merge Y --out Z`
+flattens: Z is self-contained, every unit local, the overrides applied.
 
 ### Unit lines
 
@@ -158,12 +211,15 @@ indices of its jobs.
   the jobs, the runs, the inner selection files); an `@algo` section keeps
   what is one algorithm's own (its catalog entry, its fit, its records).
   These sections are the shape that per-algorithm model files will take.
-- Records keep their order within an algorithm, so a unit converts between
-  the text and the JSON formats unchanged.
+- Records keep their order within an algorithm, so a unit converted from
+  the JSON formats is unchanged.
 - Measurements are columns instead of JSON objects, so the file is smaller
   than the JSON.
-- `collmodel --convert old.json --out new.model` converts a JSON model;
-  any load and save does the same.
+- A unit is self-contained (its jobs, inner files and runs are its own),
+  so units copy between files unchanged: a collmodel run puts its unit
+  into `--out` and keeps the file's other units, `collmodel --merge`
+  combines files, `collmodel --model` and `colltree --unit` select units by
+  their tags.
 
 ## Leaf parameters, inner selections, the fit
 
@@ -177,11 +233,6 @@ under `--env` overrides. A boolean comes out as 0 or 1 (MPI_T reports it as
 an int), which MPICH's JSON parser accepts since csel-json-bool-int. A
 model without `params` (recorded earlier, or replay) gets colltree's
 frozen table of the 2026-10 defaults.
-
-In the JSON formats a measurement is an object: `alg`, `N`, `ppn`, `m`,
-`t_us`, `wall_us`, `job`, and where they apply `"inner": "<hash>"`,
-`"anchor": true`, `"growth": true` and `"params": {name: value}` (the
-columns and flags of `meas`).
 
 **The penalty.** An algorithm's model across layouts is a LayoutModel
 (design.md §5) over all its curves:
@@ -205,8 +256,6 @@ search is the only costly part of the fit, so the file stores a(m) and a
 load builds the LayoutModel from it; a file of fit version 1 (before the
 penalty was stored) refits it on load.
 
-collmodel/2 and /3, written by earlier versions, convert with
-`bin/collmodel --import`.
 
 ## Param-map files
 
@@ -216,9 +265,30 @@ algorithm's entry with its `param_map` and the calibration's measurements
 with their parameters. colltree skips such units; collmodel `--param-map`
 reads them.
 
-## collmodel/5 and /4 (JSON, read only)
+## Converting older files (collmodel/3, /4, /5)
 
-**collmodel/5** (JSON, read only) holds the same units:
+The JSON model files of earlier versions are no longer read by the tools.
+Convert them once:
+
+```sh
+tools/convert_legacy.py old.json --out new.model                    # collmodel/5 or /4
+tools/convert_legacy.py a.json b.json --out ab.model                # several into one file
+tools/convert_legacy.py bcast_s1.json:s1.log bcast_s2.json:s2.log \
+    --inner-selection bcast_tuning_s1.json --out bcast.model        # collmodel/3 with journals
+```
+
+The units of all inputs go into one file (a unit in two inputs must be the
+same; a collmodel/6 input is taken too, its includes flattened). A unit of
+fit version 1 (no penalty stored) stays version 1, so the tools refit it
+on load as they did reading the JSON file, and colltree builds the same
+tuning file from the converted file (tests/test_convert.py). A collmodel/3
+file (stage 1, then stage 2, consecutive files build one unit) needs the
+journal of its run, and a stage-2 file the stage-1 tuning file it ran with.
+A tool given a JSON model file stops with a message naming the converter.
+
+The JSON structures, for reading old files:
+
+**collmodel/5** holds the same units:
 
 ```json
 {"format": "collmodel/5", "created": "...",
@@ -227,16 +297,12 @@ reads them.
             "sizes": [...], ...the rest as in a collmodel/4 file, below, without format, op and mem...}]}
 ```
 
-A unit is self-contained (its jobs, inner files and runs are its own), so
-units copy between files unchanged: a collmodel run puts its unit into
-`--out` and keeps the file's other units (adding those of `--model` it
-lacks, so adding to a model keeps its other units), `collmodel --merge` combines
-files, `collmodel --model` and `colltree --unit` select units by their tags.
-A collmodel/4 file reads as one unit; new tags get defaults (a unit written
-before a tag existed has its default value).
+A collmodel/4 file converts to one unit; new tags get defaults (a unit
+written before a tag existed has its default value): its `op`, its `mem`,
+and `inplace` and `counts` from its last job that records them.
 
-**collmodel/4** (JSON, read only), one unit per file. Its fields are the unit's
-fields in every format:
+**collmodel/4**, one unit per file. Its fields are the unit's fields in
+every format:
 
 ```json
 {"format": "collmodel/4", "op": "bcast", "sizes": [...], "domain": {...}, "layouts": [[1, 2], ...],
@@ -254,7 +320,10 @@ fields in every format:
 ```
 
 `"mem"` is the buffers' memory kind, `host` (also when the field is
-absent) or `device`.
+absent) or `device`. A measurement is an object: `alg`, `N`, `ppn`, `m`,
+`t_us`, `wall_us`, `job`, and where they apply `"inner": "<hash>"`,
+`"anchor": true`, `"growth": true` and `"params": {name: value}` (the
+columns and flags of `meas`).
 
 ## collmodel/1 (one algorithm)
 

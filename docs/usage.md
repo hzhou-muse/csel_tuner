@@ -182,11 +182,13 @@ bin/collmodel --op bcast --algs all \
   its job, the precheck results, the catalog's conditions and each layout's
   mask (`data`), and each algorithm's curve at each layout it was sampled
   at (`fit`). A run puts its unit into `--out` and keeps the file's other
-  units, adding those of `--model` it lacks; `collmodel --merge A.model --merge B.model --out C.model` combines
-  files; `colltree --unit coll=allreduce,inplace=0` picks units from a file
-  with several. The JSON model files of earlier versions (collmodel/5, and
-  collmodel/4 as one unit) are read everywhere;
-  `collmodel --convert old.json --out new.model` rewrites one as text.
+  units; with `--model X`, `--out` includes X and holds only the run's
+  units (§6.2); `collmodel --merge A.model --merge B.model --out C.model`
+  combines files into one self-contained file; `colltree --unit
+  coll=allreduce,inplace=0` picks units from a file with several. The
+  tools read only collmodel/6: JSON model files of earlier versions
+  (collmodel/3, /4, /5) convert once with
+  `tools/convert_legacy.py old.json --out new.model` (§6.2).
 
 A PBS job on Aurora that stops cleanly before its walltime and continues a
 run an earlier job did not finish:
@@ -213,7 +215,12 @@ The budget counts every job of the run; the deadline is this job's
 `--model` adds algorithms, or layouts, to a model, measuring only what is
 new (design.md §12). The allocation must have the model's ranks per node and
 at least its nodes; write to a new file (`--out` must not be the `--model`
-file, so that `--resume` finds the model the run started from).
+file, so that `--resume` finds the model the run started from). The new
+file includes the `--model` file (`include bcast.model sha256=...`) and
+holds only the units this run measured, each the whole grown unit, which
+overrides the included one (model_file.md, "Includes"); colltree, collmodel
+and algoparam print a line for each override. Keep the included file where
+it is (the path is relative) and unchanged (its sha256 is checked).
 
 ```sh
 CAT=$MPICH_SRC/src/mpi/coll/coll_algorithms.txt
@@ -343,12 +350,33 @@ bin/colltree bcast2.model --out bcast_tuning2.json
 - `colltree` reports where its output selects smp's inner calls
   differently from that file (§7); then add smp again with the output.
 
-**Convert older model files** (collmodel/3, with the journal of each run;
-a stage-2 file needs the stage-1 tuning file it ran with):
+**Rerun a subset.** To remeasure a few collectives or algorithms of a
+large model without rewriting it, run them with `--model` and use the new
+file, which includes the old one:
 
 ```sh
-bin/collmodel --import bcast.json:bcast.jsonl --import bcast2.json:bcast2.jsonl \
-    --inner-selection bcast_tuning.json --out bcast4.model
+# the e2e model stays as it is; rerun.model holds only the remeasured units
+bin/collmodel --model e2e.model --colls allreduce:all --algs all --catalog $CAT ... --out rerun.model
+bin/colltree rerun.model --out tuning.json      # every unit of e2e.model, allreduce's from rerun.model
+# override: allreduce ... from rerun.model replaces the unit of e2e.model
+bin/collmodel --merge rerun.model --out e2e2.model      # optional: one self-contained file
+```
+
+A unit is replaced as a whole: to measure a unit from scratch rather than
+grow it, measure it without `--model` into its own file and write one that
+includes the old model and then the new file (`include e2e.model`,
+`include fresh.model`: the later include wins). A param map calibration
+(`bin/algoparam`) can go into a file of its own the same way.
+
+**Convert older model files.** The tools read only collmodel/6. JSON
+model files of earlier versions convert once (model_file.md, "Converting
+older files"):
+
+```sh
+tools/convert_legacy.py old.json --out old.model                 # collmodel/5, or /4 (one unit)
+tools/convert_legacy.py bcast.json:bcast.jsonl bcast2.json:bcast2.jsonl \
+    --inner-selection bcast_tuning.json --out bcast4.model        # collmodel/3 with the journal of each run;
+                                                                 # a stage-2 file needs the stage-1 tuning file
 ```
 
 ### 6.3 One algorithm (v1)
@@ -485,12 +513,12 @@ bin/collmodel --colls bcast,ibcast,reduce:all,ireduce:all,allreduce:all,iallredu
     --catalog $CAT --site aurora --nodes 8 --ppn 96 --out s1.model --log s1.log
 # 3. the trees so far, as the inner selection of stage 2
 bin/colltree s1.model --out inner1.json
-# 4. stage 2 (e.g. bcast nb, on ibcast's tree); the --out file keeps s1.model's other units
+# 4. stage 2 (e.g. bcast nb, on ibcast's tree); s2.model includes s1.model and holds bcast's grown unit
 bin/collmodel --model s1.model --colls bcast --launch host --algs all --max-stage 2 \
     --inner-selection inner1.json --catalog $CAT --site aurora --nodes 8 --ppn 96 --out s2.model --log s2.log
 # ... colltree s2.model, stage 3 (bcast smp, on the bcast tree with nb), and so on to the last stage
 # 5. the tuning file of the whole collection
-bin/colltree s3.json --out tuning.json
+bin/colltree s3.model --out tuning.json      # s3 includes s2, which includes s1
 ```
 
 - `--colls COLL:all` measures every variant the collective takes (in place
@@ -507,7 +535,8 @@ bin/colltree s3.json --out tuning.json
   refuses one whose inner trees are not in `--inner-selection`.
 - Split jobs any way: by collective, variant, launch kind or stage. Files
   from parallel jobs combine with `collmodel --merge A.model --merge B.model
-  --out C.model`. Only the stage order is fixed.
+  --out C.model` (or a file that includes each). Only the stage order is
+  fixed.
 - colltree writes every collective's and variant's subtrees into one file,
   reports the variants without a unit (user ops are not measured by design;
   their calls reach subtree 0, correct for any op), and reports stale
@@ -820,6 +849,8 @@ python3 tests/test_stages.py     # algorithm stages from inner calls; disabled a
 python3 tests/test_collection.py  # colltree over several collectives and variants, --colls, --with, staleness
 python3 tests/test_params.py     # param maps: rule modules, version check, params lines, algoparam --refit (--launch), colltree leaves
 python3 tests/test_param_circ_graph.py  # the circ_graph rule: its output pinned for its version, the calibration fit
+python3 tests/test_include.py    # include: relative paths, nesting, cycles, sha256, overrides and their report, save, --model, --merge
+python3 tests/test_convert.py    # tools/convert_legacy.py: JSON collmodel/4 and /5 to collmodel/6, the same colltree output
 ```
 
 They also run under pytest.
