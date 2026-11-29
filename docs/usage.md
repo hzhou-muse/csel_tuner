@@ -817,6 +817,7 @@ python3 tests/test_gpu.py        # memory-kind restrictions; colltree merging ho
 python3 tests/test_reserved.py   # colltree's reserved set names: dispatch(<mask>) fallbacks, tie aliases, local and -gpu sets, same choices as legacy
 python3 tests/test_kinds.py      # restriction kinds, variants; inner trees in --inner-selection
 python3 tests/test_stages.py     # algorithm stages from inner calls; disabled algorithms, leaf names and parameters
+python3 tests/test_coll_algo.py  # coll_algo keys (theta, param map, inner, auto), restrictions, a tree's default restrictions
 python3 tests/test_collection.py  # colltree over several collectives and variants, --colls, --with, staleness
 python3 tests/test_params.py     # param maps: rule modules, version check, params lines, algoparam --refit (--launch), colltree leaves
 python3 tests/test_param_circ_graph.py  # the circ_graph rule: its output pinned for its version, the calibration fit

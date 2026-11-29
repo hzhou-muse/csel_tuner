@@ -1,8 +1,8 @@
 """The stages of a collection's algorithms, from their inner calls.
 
-    st = Stages(Catalog.load("coll_algorithms.txt"))
+    st = Stages(catalog.load("coll_algorithms.txt"))
     st.alg_stage("bcast", "host", alg)          # 1 plain; e.g. 2 for nb, 3 for smp
-    st.unit_stages("bcast", "host")             # [(stage, Alg, [deps])] in catalog order
+    st.unit_stages("bcast", "host")             # [(stage, catalog_entry, [deps])] in catalog order
     st.tree_stage("ibcast", "host")             # the stage at which a tree is complete
 
 A plain algorithm is stage 1. A compositional algorithm (one with inner calls)
@@ -75,6 +75,6 @@ class Stages:
         return self.memo[key]
 
     def unit_stages(self, coll, launch):
-        """[(stage, Alg, deps)] of a unit's algorithms, in catalog order."""
+        """[(stage, catalog_entry, deps)] of a unit's algorithms, in catalog order."""
         return [(self.alg_stage(coll, launch, x), x, self.deps(x, launch))
                 for x in self.algorithms(coll, launch)]

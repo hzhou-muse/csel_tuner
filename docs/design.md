@@ -387,7 +387,7 @@ shaped the design:
 
 ## 11. Restricted algorithms and staged sampling
 
-Status: implemented (`csel_tuner/algos.py`, `restrict.py`, `kinds.py`,
+Status: implemented (`csel_tuner/coll_algo.py`, `restrict.py`, `kinds.py`,
 `stages.py`, `bin/collmodel --catalog / --plan / --max-stage`, mpisrv
 `probe=1` and error replies) for restricted algorithms and for
 compositional ones within and across collectives, tested on the replay
@@ -910,7 +910,7 @@ floor Fb); the best large-message chunk grows about as sqrt(m) up to a cap
 C. F, A, Fb and C are fitted; M0 = 64K, D = 8, Q = 8, Qb = 16, Mq = 16M
 are defaults any of which `--set` can fix or a q_len sweep refits (Qb).
 
-**One module per rule.** `csel_tuner/params.py` is the generic part: the
+**One module per rule.** `csel_tuner/algo_params.py` is the generic part: the
 map (identity, version check, per-request CVARs), the param-map files, and
 `rule(name)`, which loads `csel_tuner/param_<name>.py` on first use. A rule
 module has its version, parameter names and their CVARs (as in the

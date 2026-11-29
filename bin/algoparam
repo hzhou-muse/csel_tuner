@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Calibrate a parameterized algorithm: measure a few points of its parameters, fit the constants
-of its param rule, write its param map (csel_tuner/params.py, the rule's csel_tuner/param_<rule>.py;
+of its param rule, write its param map (csel_tuner/algo_params.py, the rule's csel_tuner/param_<rule>.py;
 docs/design.md, section 14).
 
     bin/algoparam --op bcast --also ibcast,allgather --catalog $M/src/mpi/coll/coll_algorithms.txt \\
@@ -46,23 +46,23 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
 sys.path.insert(0, REPO)
 
-from csel_tuner.algos import Catalog  # noqa: E402
+from csel_tuner.coll_algo import catalog  # noqa: E402
 from csel_tuner.kinds import is_device  # noqa: E402
 from csel_tuner.model import Model, ModelFile, tag_str  # noqa: E402
-from csel_tuner.params import ParamMap, is_map_unit, map_tags, parse_size, rule, size_str  # noqa: E402
+from csel_tuner.algo_params import param_map, is_map_unit, map_tags, parse_size, rule, size_str  # noqa: E402
 
 VERSION = "algoparam 0.2"
 
 
 def fit_map(a, op, alg, measurements, fixed):
-    """(ParamMap, report lines) from the measurements, by the rule's fit."""
+    """(param_map, report lines) from the measurements, by the rule's fit."""
     try:
         consts, report, lines = a.mod.fit(op, measurements, fixed, a)
     except ValueError as e:
         sys.exit(f"{op} {alg}: {e}")
     fit = dict(report, op=op, tool=VERSION, set=dict(sorted(fixed.items())),
                time=datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
-    pm = ParamMap(alg, a.rule, consts, fit)
+    pm = param_map(alg, a.rule, consts, fit)
     return pm, [f"{op} {alg}: {pm.describe()}"] + lines
 
 
@@ -82,7 +82,7 @@ def write(a, ops, alg, launch, pm, meas, job, run, sizes, lays, nodes, ppn, leaf
     f = load(a.out) if os.path.exists(a.out) else ModelFile()
     for i, op in enumerate(ops):
         tags = map_tags(op, launch)
-        m_op = ParamMap(alg, pm.rule, pm.consts, pm.fit if i == 0 else {"from": ops[0], "op": op})
+        m_op = param_map(alg, pm.rule, pm.consts, pm.fit if i == 0 else {"from": ops[0], "op": op})
         u = Model(op, sizes or [1], lays, {"N": [1, nodes], "ppn": [1, ppn],
                                           "m": [int(min(sizes or [1])), int(max(sizes or [1]))]},
                   mem=launch, tags=tags,
@@ -113,7 +113,7 @@ class Context:
         self.nodes, self.ppn, self.device = info["nodes"], info["min_ppn"], device
         self.cvar_values = info.get("cvar_values") or {}
         self.blocks = coll.get("sbuf_p") or coll.get("rbuf_p")
-        self.cv = ParamMap.default(op, alg, a.rule).cvars(op)
+        self.cv = param_map.default(op, alg, a.rule).cvars(op)
         self.alg_cvar = "MPIR_CVAR_%s_INTRA_ALGORITHM" % op.upper()
         self.measurements, self.notes = [], []
 
@@ -328,7 +328,7 @@ def main(argv=None):
     leaf = None
     if a.catalog:
         for op in ops:
-            x = {y.name: y for y in Catalog.load(a.catalog).algorithms(op)}.get(a.alg)
+            x = {y.name: y for y in catalog.load(a.catalog).algorithms(op)}.get(a.alg)
             if x is None:
                 sys.exit(f"--catalog: {op} has no algorithm {a.alg}")
             names = [p for p in x.extra_params if "=" not in p]

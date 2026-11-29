@@ -70,7 +70,7 @@ KNOWN_SET = ["pof2", "hierarchical", "node_consecutive", "node_regular", "displs
 
 
 def classify(bits):
-    """({restriction: kind}, [warnings]) for the catalog's restrictions (algos.Catalog.restriction_bits())."""
+    """({restriction: kind}, [warnings]) for the catalog's restrictions (coll_algo.catalog.restriction_bits())."""
     kinds, notes = {}, []
     for r in bits:
         if r in RECIPES:

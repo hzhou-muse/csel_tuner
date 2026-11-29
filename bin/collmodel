@@ -159,14 +159,14 @@ sys.path.insert(0, REPO)
 
 import numpy as np  # noqa: E402
 
-from csel_tuner.algos import GENERAL, Catalog  # noqa: E402
+from csel_tuner.algo_params import load_maps, model_maps, theta_of_req  # noqa: E402
+from csel_tuner.coll_algo import GENERAL, catalog, file_hash  # noqa: E402
+from csel_tuner.coll_algo import tree_text as inner_text_of  # noqa: E402
 from csel_tuner.kinds import RECIPES, classify, is_device, is_rooted, is_v  # noqa: E402
 from csel_tuner.layouts import axis_values, size_grid  # noqa: E402
 from csel_tuner.stages import Stages  # noqa: E402
-from csel_tuner.model import FORMAT, Model, ModelFile, default_tags, file_hash, tag_key, tag_str  # noqa: E402
-from csel_tuner.model import inner_text as inner_text_of  # noqa: E402
+from csel_tuner.model import FORMAT, Model, ModelFile, default_tags, tag_key, tag_str  # noqa: E402
 from csel_tuner.multi import Builder2, MultiSampler, known_sampler  # noqa: E402
-from csel_tuner.params import load_maps, model_maps, theta_of_req  # noqa: E402
 from csel_tuner.restrict import fixed_point, mem_known, plan_sets, precheck, set_name  # noqa: E402
 from csel_tuner.single import Builder, initial_layouts  # noqa: E402
 from csel_tuner.server import ServerError  # noqa: E402
@@ -648,10 +648,10 @@ def store_curves(model, built):
 
 
 def catalog_algs(a):
-    """(catalog Alg objects of the op, restriction bit names) from --catalog, or (None, [])."""
+    """(catalog_entry objects of the op, restriction bit names) from --catalog, or (None, [])."""
     if not a.catalog:
         return None, []
-    cat = Catalog.load(a.catalog)
+    cat = catalog.load(a.catalog)
     cat.check(a.op)
     for n in classify(cat.restriction_bits())[1]:
         print("catalog: " + n, file=sys.stderr)
@@ -693,7 +693,7 @@ def bare_info(a, name):
 
 
 def param_maps(a, base):
-    """{alg: ParamMap} the unit's algorithms are measured at: the model's (--model) and
+    """{alg: param_map} the unit's algorithms are measured at: the model's (--model) and
     --param-map's, which must agree; exits on a conflict."""
     try:
         have = model_maps(base) if base is not None else {}
@@ -736,7 +736,7 @@ def compositional_names(a, algs):
     (for catalogs without the key: those restricted to hierarchical; nb and buffer_swap have it always)."""
     if a.compositional is not None:
         return [x for x in a.compositional.split(",") if x]
-    has_inner = Catalog.load(a.catalog).has_inner()
+    has_inner = catalog.load(a.catalog).has_inner()
     return [x.name for x in algs if (x.inner if has_inner or x.name in GENERAL
                                      else "hierarchical" in x.restrictions)]
 
@@ -1538,13 +1538,13 @@ def on_sigterm(signum, frame):
 
 def unit_stage_map(a):
     """{algorithm: stage} of this run's unit (a.op on a.launch), from --catalog."""
-    st = Stages(Catalog.load(a.catalog), [x for x in a.exclude_algs.split(",") if x])
+    st = Stages(catalog.load(a.catalog), [x for x in a.exclude_algs.split(",") if x])
     return {x.name: s for s, x, _ in st.unit_stages(a.op, a.launch)}
 
 
 def plan(a):
     """--plan: the units, their algorithms by stage and what each depends on."""
-    st = Stages(Catalog.load(a.catalog), [x for x in a.exclude_algs.split(",") if x])
+    st = Stages(catalog.load(a.catalog), [x for x in a.exclude_algs.split(",") if x])
     top = 0
     for launch, op, inplace, counts in a.units:
         rows = st.unit_stages(op, launch)

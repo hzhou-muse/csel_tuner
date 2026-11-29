@@ -17,7 +17,7 @@ Calibration (calibrate, fit): rows of chunk sizes at q_len Q on a few layouts, a
 A, Fb and C over powers of two for the least p98 regret of the rows (then the mean log regret),
 then a q_len sweep at the fitted chunk at m >= Mq for Qb. See docs/design.md, section 14.
 
-The interface of a rule module (csel_tuner/params.py loads it as param_<rule>): VERSION, PARAMS,
+The interface of a rule module (csel_tuner/algo_params.py loads it as param_<rule>): VERSION, PARAMS,
 CVAR_PARAMS, DEFAULTS, consts_for, theta, describe, check; for bin/algoparam FAMILY, add_args,
 calibrate and fit.
 """
@@ -26,7 +26,7 @@ import sys
 
 import numpy as np
 
-from .params import K, M, parse_size, pow2, score, size_str, stats
+from .algo_params import K, M, parse_size, pow2, score, size_str, stats
 
 # bump whenever theta() gives other values for the same constants (tests/test_param_circ_graph.py
 # pins them): maps of another version are refused, they were measured with other parameters

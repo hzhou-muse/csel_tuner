@@ -125,7 +125,7 @@ import csel_tuner.restrict as restrict  # noqa: E402
 from csel_tuner.restrict import GPU_COLL, GPU_LOCAL, role_layout, set_name, set_prefix  # noqa: E402
 from csel_tuner.single import is_pof2  # noqa: E402
 from csel_tuner.growth import classes as growth_classes, table as growth_table  # noqa: E402
-from csel_tuner.params import is_map_unit, model_maps, size_str  # noqa: E402
+from csel_tuner.algo_params import is_map_unit, model_maps, size_str  # noqa: E402
 from csel_tuner.tree import (CSEL_NAME, cond_depth, file_choice, fit_tree, json_tree, label_tree,  # noqa: E402
                              prune_to, regret_stats, select)
 
@@ -1044,7 +1044,7 @@ def main(argv=None):
                 warned.add((m.op, alg))
         return dict(rec, **override.get(alg, {}))
 
-    maps = {}                           # id(model) -> {alg: ParamMap}
+    maps = {}                           # id(model) -> {alg: param_map}
     mapped = {}                         # (op, mem, alg) -> [leaves, leaves split by theta, distinct theta]
 
     def map_leaf(m, o, node, X):

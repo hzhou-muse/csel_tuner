@@ -28,7 +28,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
 sys.path.insert(0, REPO)
 
-from csel_tuner.algos import Catalog  # noqa: E402
+from csel_tuner.coll_algo import catalog  # noqa: E402
 from csel_tuner.server import Server, ServerError  # noqa: E402
 
 CVARS = {"bcast": "MPIR_CVAR_BCAST_INTRA_ALGORITHM", "allreduce": "MPIR_CVAR_ALLREDUCE_INTRA_ALGORITHM"}
@@ -78,7 +78,7 @@ def main(argv=None):
     launcher = shlex.split("bash -c 'source %s && launch %d %d \"$0\" \"$@\"'" % (cfg, a.nodes, a.ppn))
     lays = [tuple(int(v) for v in x.lower().split("x")) for x in a.layouts.split(",")] if a.layouts \
         else default_layouts(a.nodes, a.ppn)
-    cat = Catalog.load(a.catalog)
+    cat = catalog.load(a.catalog)
     env = {"MPIR_CVAR_COLLECTIVE_FALLBACK": "error", "MPISRV_CVAR_SWITCH": "1"}
     kw = dict(launcher=launcher, env=env, max_m=a.m, timeout=a.timeout, warmup=(),
               args=["--mem", a.mem] if a.mem != "host" else [])

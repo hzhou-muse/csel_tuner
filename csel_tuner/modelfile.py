@@ -62,7 +62,8 @@ import gzip
 import json
 import re
 
-from .model import FIT_VERSION, file_hash
+from .coll_algo import file_hash
+from .model import FIT_VERSION
 
 MAGIC = "collmodel/6"
 _BARE = re.compile(r"^[A-Za-z0-9_.+:-]+$")
