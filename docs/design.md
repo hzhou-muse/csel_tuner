@@ -1037,10 +1037,11 @@ Status (2026-11-29): implemented (`csel_tuner/variant.py`, `algo_model.py`,
 ```
 model file                 a file of variants; load/save only (model_file.py)
   coll_variant             one collective under one variant: frame, jobs, runs, masks
-    algo_model             the performance model of one coll_algo under that variant
+    algo_model             the time model of one coll_algo under that variant (selection);
+                           algo_param_model in a parameter model file
       coll_algo            identity: catalog entry + theta + inner, or auto + tree; restrictions
       algo_data            measurements, prechecks
-      algo_fit             curves on its size grid, penalty -> LayoutModel
+      algo_fit             curves on its size grid, penalty -> LayoutModel (algo_param_model: param_map)
 ```
 
 **A variant is every condition that defines a performance model**: the
@@ -1051,9 +1052,9 @@ a tool uses a condition (a dispatch key in the tree, a set condition, only
 provenance) is a separate choice that does not change the storage.
 Layout conditions (single node, pof2, hierarchical, ...) are not variants:
 they hold at some layouts of one model and form its restriction sets (§11).
-A `select_variant` holds the selection models, with the masks per layout
-from the prechecks; a `param_variant` the parameter models of a
-calibration (§14).
+A `select_variant` holds the selection models (`algo_model`), with the
+masks per layout from the prechecks; a `param_variant` the parameter models
+(`algo_param_model`) of a calibration (§14).
 
 **An algorithm's identity is a coll_algo.** A catalog algorithm with
 another theta (its leaf parameters: a point, or a param map theta\*(p, m)),
@@ -1078,8 +1079,14 @@ compositional algorithm's inner selection is such an auto algorithm.
   union of their curves, the later at a layout both have), and colltree's
   staleness check compares each with the tree of its own measurements.
 
-**An algo_model is everything known about one coll_algo in its variant**,
-and its two parts are independent: measurements without a fit (a run cut
+**An algorithm's model is everything known about one coll_algo in its
+variant**: its identity, data and fit. There are two kinds, two classes with
+no common base. An `algo_model` (selection) models the algorithm's time:
+its theta is part of the coll_algo, a measurement point is (N, ppn, m), the
+fit is curves. An `algo_param_model` (a parameter model file) models its
+parameters: the coll_algo is the name alone, a measurement point is (N, ppn,
+m, parameters), the fit is a param map's constants under its rule. The data
+and the fit are independent: measurements without a fit (a run cut
 short), a fit without measurements (imported or synthetic curves), or both.
 What it can do follows from what it has: predicting needs a fit, being
 **left out** (its latest precheck failed at a layout whose mask allows it)

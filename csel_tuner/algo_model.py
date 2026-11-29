@@ -1,20 +1,20 @@
 """The performance model of one algorithm under its variant: what was measured and what was fitted.
 
-    x = select_model(coll_algo(entry))                 # empty: no data, no fit
+    x = algo_model(coll_algo(entry))                   # empty: no data, no fit
     x.data.add_meas(job, 2, 4, 1024, t_us, wall_us)    # a measurement (N=2, ppn=4, m=1024)
     x.data.add_pre(job, 2, 4, True)                    # a precheck
     x.fit = algo_fit.refit(x.data, sizes)              # curves through the measurements
     x.predict(8, 96)                                   # log2 T at every size of x.fit.sizes
     x.merge(later)                                     # later measurements replace earlier ones, then refit
 
-algo_model: everything known about one coll_algo in its variant (docs/design.md, section 15)
-    - algo: the coll_algo; key() is its key in the variant
-    - data and fit are independent; either may be empty
-select_model(algo_model): for selection; fit = algo_fit, left_out
-param_model(algo_model): for a parameter model; records carry their parameters, fit = param_map
+Two kinds of model, each everything known about one coll_algo in its variant (docs/design.md,
+section 15): algo (the coll_algo; key() is its key in the variant), data and fit, independent and
+either empty.
+algo_model: for selection, the algorithm's time; its theta is part of algo; fit = algo_fit
+algo_param_model: for a parameter model file; each measurement carries its parameters; fit = param_map
 algo_data: the records: meas (measurements) and pre (prechecks)
-    - merge(): measurements by (N, ppn, m, kind[, params]); a later block replaces all earlier ones
-      at a key, prechecks by layout
+    - merge(): measurements by the model's meas_key; a later block replaces all earlier ones at a
+      key, prechecks by layout
 algo_fit: curves {layout: log2 T on its size grid} and the penalty -> single.LayoutModel
     - refit(): from the measurements, PCHIP (log-log) through the medians at each layout
 """
@@ -24,7 +24,8 @@ from .single import LayoutModel, pchip_log
 
 
 class algo_model:
-    """The model of one coll_algo under its variant: algo, data (algo_data) and fit."""
+    """The time model of one coll_algo under its variant, for selection: algo, data (algo_data) and
+    fit (algo_fit or None)."""
 
     def __init__(self, algo, data=None, fit=None):
         self.algo = algo
@@ -38,31 +39,20 @@ class algo_model:
     def name(self):
         return self.algo.name
 
-    def merge(self, later, jobmap=None):
-        """later's records onto this one's (later's job indices mapped by jobmap, {} or None: kept);
-        the fit is the subclass's business."""
-        self.data.merge(later.data, jobmap, self.meas_key)
-
     @staticmethod
     def meas_key(r):
         return (r["N"], r["ppn"], r["m"], record_kind(r))
 
-    def __repr__(self):
-        return "%s(%s)" % (type(self).__name__, self.key())
-
-
-class select_model(algo_model):
-    """An algo_model for selection: its fit is an algo_fit (or None)."""
-
     def merge(self, later, jobmap=None):
-        """Measurements merge (algo_data.merge); curves never do. Later's fit replaces this one's
-        where later has every measurement key this one has (it was fitted on all of them, e.g. a
-        later block of the whole variant); with measurements in both otherwise, the curves are refit
-        on the grid (this fit's, else later's)."""
+        """later's records onto this one's (algo_data.merge; later's job indices mapped by jobmap,
+        {} or None: kept). Curves never merge: later's fit replaces this one's where later has every
+        measurement key this one has (it was fitted on all of them, e.g. a later block of the whole
+        variant); with measurements in both otherwise, the curves are refit on the grid (this
+        fit's, else later's)."""
         mine = {self.meas_key(r) for r in self.data.meas}
         covers = mine <= {self.meas_key(r) for r in later.data.meas}
         grid = (self.fit or later.fit).sizes if (self.fit or later.fit) else None
-        super().merge(later, jobmap)
+        self.data.merge(later.data, jobmap, self.meas_key)
         if later.fit is not None and covers:
             self.fit = later.fit
         elif mine and later.data.meas and grid is not None:
@@ -92,19 +82,39 @@ class select_model(algo_model):
     def predict(self, n, ppn):
         return self.fit.predict(n, ppn)
 
+    def __repr__(self):
+        return "algo_model(%s)" % self.key()
 
-class param_model(algo_model):
-    """An algo_model of a parameter model file: each measurement carries the parameters it ran with
-    ("params"); the fit is the param_map calibrated from them (or None)."""
+
+class algo_param_model:
+    """The parameter model of one coll_algo (the name alone) under its variant: algo, data
+    (algo_data; each measurement carries the parameters it ran with, "params") and fit (the
+    param_map calibrated from them, or None)."""
+
+    def __init__(self, algo, data=None, fit=None):
+        self.algo = algo
+        self.data = data if data is not None else algo_data()
+        self.fit = fit
+
+    def key(self):
+        return self.algo.key()
+
+    @property
+    def name(self):
+        return self.algo.name
 
     @staticmethod
     def meas_key(r):
         return (r["N"], r["ppn"], r["m"], record_kind(r), tuple(sorted((r.get("params") or {}).items())))
 
     def merge(self, later, jobmap=None):
-        super().merge(later, jobmap)
+        """later's records onto this one's (algo_data.merge); later's map, if any, replaces this one's."""
+        self.data.merge(later.data, jobmap, self.meas_key)
         if later.fit is not None:
             self.fit = later.fit
+
+    def __repr__(self):
+        return "algo_param_model(%s)" % self.key()
 
 
 def record_kind(r):
@@ -166,11 +176,10 @@ class algo_data:
     def prechecked(self, lay):
         return tuple(lay) in self.last_prechecks()
 
-    def merge(self, later, jobmap=None, key=None):
+    def merge(self, later, jobmap, key):
         """later's records onto these, its job indices mapped by jobmap ({later index: index}; None:
-        kept): a measurement key (key(r), default (N, ppn, m, kind)) where later has any loses all of
-        its earlier records; a layout where later has a precheck loses the earlier ones."""
-        key = key or algo_model.meas_key
+        kept): a measurement key (key(r), the model's meas_key) where later has any loses all of its
+        earlier records; a layout where later has a precheck loses the earlier ones."""
         jm = (lambda j: j) if jobmap is None else jobmap.__getitem__
         moved = [dict(r, job=jm(r["job"])) for r in later.meas]
         drop = {key(r) for r in moved}

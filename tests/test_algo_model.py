@@ -1,6 +1,6 @@
 """algo_model: data and fit apart (either empty), the refit from measurements (the same curve as
 the sampler's without a prior), the merge of a later block (measurements by key, prechecks by
-layout, curves refit), left_out, and a param_model's key with its parameters."""
+layout, curves refit), left_out, and an algo_param_model's key with its parameters."""
 import os
 import sys
 
@@ -9,7 +9,7 @@ import numpy as np
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, REPO)
 
-from csel_tuner.algo_model import algo_fit, param_model, select_model  # noqa: E402
+from csel_tuner.algo_model import algo_fit, algo_model, algo_param_model  # noqa: E402
 from csel_tuner.coll_algo import catalog_entry, coll_algo  # noqa: E402
 from csel_tuner.single import GridSampler  # noqa: E402
 
@@ -21,7 +21,7 @@ def t_of(m, n=1):
 
 
 def test_empty_and_refit():
-    x = select_model(coll_algo(catalog_entry("bcast", "binomial", {})))
+    x = algo_model(coll_algo(catalog_entry("bcast", "binomial", {})))
     assert x.key() == "binomial" and x.fit is None and not x.has_fit and not x.data.meas
     lay = (2, 4)
     g = GridSampler(lambda ms: [t_of(m) for m in ms], SIZES, step=4).run()
@@ -33,13 +33,13 @@ def test_empty_and_refit():
     assert np.allclose(x.fit.curves[lay], g.curve())
     assert x.fit.layouts() == [lay] and x.data.layouts() == [lay]
     # a fit alone (no data) predicts
-    y = select_model(x.algo, fit=algo_fit(SIZES, {(1, 2): np.zeros(len(SIZES)), (1, 8): np.ones(len(SIZES))}))
+    y = algo_model(x.algo, fit=algo_fit(SIZES, {(1, 2): np.zeros(len(SIZES)), (1, 8): np.ones(len(SIZES))}))
     assert not y.data.meas and y.predict(1, 2).tolist() == [0.0] * len(SIZES)
 
 
 def test_merge():
     algo = coll_algo(catalog_entry("bcast", "binomial", {}))
-    a, b = select_model(algo), select_model(algo)
+    a, b = algo_model(algo), algo_model(algo)
     for m in SIZES:
         a.data.add_meas(0, 2, 4, m, [t_of(m)], 1.0)
         a.data.add_meas(0, 2, 4, m, [t_of(m)], 1.0)            # repeats within a block stay
@@ -61,20 +61,20 @@ def test_merge():
     assert a.fit.layouts() == [(2, 4), (4, 4)]
     assert abs(2 ** a.fit.curves[(2, 4)][SIZES.index(8)] - t_of(8) * 2) < 1e-9
     # a later fit without measurements replaces the earlier one
-    c = select_model(algo, fit=algo_fit(SIZES, {(1, 2): np.zeros(len(SIZES))}))
+    c = algo_model(algo, fit=algo_fit(SIZES, {(1, 2): np.zeros(len(SIZES))}))
     a.merge(c)
     assert a.fit is c.fit
 
 
 def test_left_out():
     bits = ["hierarchical"]
-    x = select_model(coll_algo(catalog_entry("bcast", "binomial", {})))
+    x = algo_model(coll_algo(catalog_entry("bcast", "binomial", {})))
     assert not x.left_out(bits, {})
     x.data.add_pre(0, 1, 2, False)
     assert x.left_out(bits, {})             # unrestricted: any failure
     x.data.add_pre(1, 1, 2, True)           # the latest precheck counts
     assert not x.left_out(bits, {})
-    y = select_model(coll_algo(catalog_entry("bcast", "smp", {"restrictions": "hierarchical"})))
+    y = algo_model(coll_algo(catalog_entry("bcast", "smp", {"restrictions": "hierarchical"})))
     y.data.add_pre(0, 1, 2, False)
     assert not y.left_out(bits, {(1, 2): 0})    # expected: its restriction does not hold there
     assert y.left_out(bits, {(1, 2): 1})        # unexpected: it holds, and the algorithm failed
@@ -82,7 +82,7 @@ def test_left_out():
 
 def test_param_model():
     algo = coll_algo(catalog_entry("bcast", "circ_graph", {}))
-    a, b = param_model(algo), param_model(algo)
+    a, b = algo_param_model(algo), algo_param_model(algo)
     a.data.add_meas(0, 2, 4, 64, [1.0], 1.0, params={"chunk_size": 1})
     a.data.add_meas(0, 2, 4, 64, [2.0], 1.0, params={"chunk_size": 2})
     b.data.add_meas(0, 2, 4, 64, [3.0], 1.0, params={"chunk_size": 2})

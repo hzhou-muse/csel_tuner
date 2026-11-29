@@ -75,7 +75,7 @@ stages.
 bin/          collmodel, colltree
 csel_tuner/   Python package, top down: campaign (a collmodel invocation), run_unit (one unit's run:
               journal, transport, strategies), variant (one collective under one variant), algo_model
-              (one algorithm's data and fit), coll_algo (algorithm identity, catalog), algo_params
+              (one algorithm's data and fit: algo_model, algo_param_model), coll_algo (algorithm identity, catalog), algo_params
               (param maps), model_file (the file); builders single (v1), multi (v2), tree (v3),
               server driver, interp, restriction kinds and input variants (kinds), restrict, stages
 tools/        converters of older model files (convert_v6, convert_legacy)

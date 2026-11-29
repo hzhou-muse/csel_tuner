@@ -590,7 +590,7 @@ def _algo_line(a, key, rest, f, fail):
 
 
 def _finish_algo(v, a, grid, trees, fail):
-    """The algo_model of an @algo section, from its header (the coll_algo key) and lines."""
+    """The model (algo_model, algo_param_model) of an @algo section, from its header (the coll_algo key) and lines."""
     words = a["head"].split()
     if not words:
         fail("@algo without a name")
