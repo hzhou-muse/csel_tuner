@@ -66,9 +66,20 @@ def fit_map(a, op, alg, measurements, fixed):
     return pm, [f"{op} {alg}: {pm.describe()}"] + lines
 
 
+def load(path):
+    """The model file at path (exits on an error), with a line per unit it overrides."""
+    try:
+        f = ModelFile.load(path)
+    except (OSError, ValueError) as e:
+        sys.exit(str(e))
+    for line in f.report_lines():
+        print(line, file=sys.stderr)
+    return f
+
+
 def write(a, ops, alg, launch, pm, meas, job, run, sizes, lays, nodes, ppn, leaf):
     """The units of ops into --out (other units of an existing file kept)."""
-    f = ModelFile.load(a.out) if os.path.exists(a.out) else ModelFile()
+    f = load(a.out) if os.path.exists(a.out) else ModelFile()
     for i, op in enumerate(ops):
         tags = map_tags(op, launch)
         m_op = ParamMap(alg, pm.rule, pm.consts, pm.fit if i == 0 else {"from": ops[0], "op": op})
@@ -217,7 +228,7 @@ def followers(f, op, alg, launch):
 def refit(a, ops, alg, fixed):
     """Refit ops[0]'s map from one unit of FILE; returns ops too: without --also, those of FILE's
     units that carry the map (refitted with it, so that a family's units agree)."""
-    f = ModelFile.load(a.refit)
+    f = load(a.refit)
     u = pick_unit(a, ops[0], alg, f.units)
     if not a.also:
         more = [op for op in followers(f, ops[0], alg, u.mem) if op in a.mod.FAMILY
