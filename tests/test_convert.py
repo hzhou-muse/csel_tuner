@@ -1,8 +1,3 @@
-"""The converters: tools/convert_legacy.py turns JSON model files (collmodel/4 and /5) and
-tools/convert_v6.py collmodel/6 files into collmodel/7 with the same units, and colltree builds the
-same tuning file from the converted file as it did reading the old one (an algorithm under two inner
-selections split into two, a param-map unit into a collparam/1 file). The tools refuse the old
-formats, naming the converter."""
 import io
 import json
 import os
@@ -34,8 +29,6 @@ def convert(*argv):
 
 
 def legacy_load(path):
-    """How the tools read an older model file (a JSON one before collmodel/6 became the only format,
-    csel_tuner 3450ba8; a collmodel/6 one, with its includes, before collmodel/7)."""
     if model_file.format_of(path) == "collmodel/6":
         return [variant_from_v6(u, path) for u in v6.resolve(path)]
     d = json.load(open(path))
@@ -55,7 +48,6 @@ def tree_via_legacy(argv):
 
 
 def v5_units():
-    """A host unit of fit version 1 (no penalty: refitted on load) and a gpu unit of version 2."""
     h, g = variant_to_v6(host_model()), variant_to_v6(gpu_model())
     h["fit"]["version"] = 1
     del h["fit"]["penalty"]
@@ -81,8 +73,6 @@ def test_v5_same_tree():
 
 
 def test_v4():
-    """A collmodel/4 file is one unit: its op and mem, inplace and counts from its jobs, host from
-    before the mem field existed; colltree's tree is the same."""
     with tempfile.TemporaryDirectory() as tmp:
         old, new, t_old, t_new = (os.path.join(tmp, x) for x in ("v4.json", "v4.model", "t1.json", "t2.json"))
         d = variant_to_v6(host_model())
@@ -113,8 +103,6 @@ def test_v4():
 
 
 def test_combine_and_errors():
-    """Several inputs into one file; a unit in two inputs must agree; a collmodel/6 file goes to
-    the other converter; the tools refuse JSON and name the converter."""
     with tempfile.TemporaryDirectory() as tmp:
         v5, m6, out, bad = (os.path.join(tmp, x) for x in ("a.json", "b.json", "out.model", "bad.json"))
         units = v5_units()
@@ -147,9 +135,6 @@ def test_combine_and_errors():
 
 
 def test_v6():
-    """collmodel/6 to /7: includes flattened; the same tuning file; smp measured under two inner
-    selections becomes two algorithms (each with its curves); a param-map unit goes to the
-    collparam/1 file, and is refused without --params-out; the tools refuse collmodel/6."""
     from test_collection import OLD_INNER, bcast, ibcast
     from test_params import param_unit
     cv6 = SourceFileLoader("convert_v6", os.path.join(REPO, "tools", "convert_v6.py")).load_module()

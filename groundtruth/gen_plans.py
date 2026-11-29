@@ -1,31 +1,4 @@
 #!/usr/bin/env python3
-"""Generate mpisrv batch plans for dense ground truth and debug checks
-(see docs/usage.md, "Ground truth and checks"). The sets are of bcast,
-except validate and forced, which take any collective (--op, --inplace,
---counts).
-
-    python3 gen_plans.py --set debug  --out plans/debug
-    python3 gen_plans.py --set A      --out plans/setA
-    python3 gen_plans.py --set B      --out plans/setB --per-octave 4 \\
-        --N 1,2,3,4,6,8,12,16,24,32 --ppn 1,2,4,8,16,24,32,48,96 --sessions 3
-    python3 gen_plans.py --set Rdebug --out plans/Rdebug
-    python3 gen_plans.py --set R      --out plans/setR
-    python3 gen_plans.py --set Ndebug --out plans/Ndebug
-    python3 gen_plans.py --set Idebug --out plans/Idebug
-    python3 gen_plans.py --set switch --out plans/switch --nodes 8
-    python3 gen_plans.py --set validate --out plans/validate --nodes 8
-    python3 gen_plans.py --set validate --op allreduce --v-algs recursive_doubling,ring --out ...
-    python3 gen_plans.py --set live --l-ops bcast,allreduce,allreduce:inplace,allgather --nodes 2 --ppn 32 \\
-        --max-m 16777216 --v-layouts 99 --v-per-octave 1 --min-m 4 --out plans/live
-    python3 gen_plans.py --set forced --op allreduce --f-algs recursive_multiplying,reduce_scatter_allgather \
-        --f-min-m 8192 --f-max-m 262144 --nodes 2 --ppn 32 --out plans/forced
-
-Writes <out>/launches.txt, one launch per line in priority order:
-    id  nodes  ppn  alg  idle  plan-file
-(idle = MODE[:IDLE_NS[:SPINUP_US]], see run_set.sh) and <out>/<id>.plan with
-one mpisrv request per line, in random order (set Idebug: grouped by layout).
-Standard library only.
-"""
 import argparse
 import os
 import random
@@ -37,7 +10,6 @@ CHECK_SIZES = [12347, 4194311]  # odd sizes, data-checked once per layout
 
 
 def sizes_per_octave(per_octave, max_m):
-    """1 B .. max_m, `per_octave` log-spaced sizes per octave, unique ints."""
     out, k = set(), 0
     while True:
         m = round(2 ** (k / per_octave))
@@ -56,7 +28,6 @@ def alg_cvar(op):
 
 
 def coll_req(op, m, n, ppn, tag, batches, sync=None, alg=None, extra=""):
-    """One request line of any collective; extra: e.g. " inplace=1 counts=uniform"."""
     s = f"op={op} m={m} p={n * ppn} ppn={ppn}{extra}"
     if alg:
         s += f" cvar.{alg_cvar(op)}={alg}"
@@ -66,13 +37,10 @@ def coll_req(op, m, n, ppn, tag, batches, sync=None, alg=None, extra=""):
 
 
 def variant(a):
-    """The request keys of --inplace and --counts."""
     return (" inplace=1" if a.inplace else "") + (f" counts={a.counts}" if a.counts else "")
 
 
 def bcast(m, n, ppn, tag, batches, nodes=None, check=False, sync=None, place=None, alg=None):
-    """One request line; alg: the algorithm for this request only (cvar.*,
-    needs the runtime CVAR switch), else the launch's."""
     s = f"op=bcast m={m} p={n * ppn} ppn={ppn}"
     if alg:
         s += f" cvar.{ALG_CVAR}={alg}"
@@ -88,7 +56,6 @@ def bcast(m, n, ppn, tag, batches, nodes=None, check=False, sync=None, place=Non
 
 def layout_requests(layouts, sizes, batches, tag, reps=1, nodes=None, check=True, sync=None,
                     place=None):
-    """layouts: list of (N, ppn). Data checks first per layout, then the grid."""
     req = []
     for n, ppn in layouts:
         if check:
@@ -118,7 +85,6 @@ def write(out, launches, rng, shuffle=True):
 
 
 def set_debug(a, rng):
-    """2 nodes: every algorithm briefly, plus a low-ppn launch (binding check)."""
     sizes = sizes_per_octave(0.5, 1 << 20)
     lay = [(1, 8), (1, 96), (2, 1), (2, 8), (2, 96)]
     launches = [(f"debug-{alg}", 2, 96, alg, "spin", layout_requests(lay, sizes, 3, f"debug-{alg}"))
@@ -129,9 +95,6 @@ def set_debug(a, rng):
 
 
 def set_a(a, rng):
-    """Set A: coarse cost grid per algorithm (A2) with a back-to-back vs.
-    per-call-barrier comparison (A7), interference (A4), noise and placement
-    (A3, A5). Sizes every 2 octaves up to --max-m."""
     sizes = sizes_per_octave(0.5, a.max_m)
     nodes = a.nodes
     ns = [n for n in (1, 2, 4, 8, 16, 32) if n <= nodes]
@@ -163,7 +126,6 @@ def set_a(a, rng):
 
 
 def set_b(a, rng):
-    """Set B: dense grid, one launch per algorithm per session."""
     sizes = sizes_per_octave(a.per_octave, a.max_m)
     ns = [int(v) for v in a.N.split(",")]
     ppns = [int(v) for v in a.ppn_list.split(",")]
@@ -181,7 +143,6 @@ FIXED = [a for a in ALGS if a != "auto"]
 
 
 def r_layouts():
-    """r-sweep: extra processes r = p - 2^floor(log2 p) at a fixed power-of-two base."""
     lay = [(n, ppn) for ppn in (1, 8) for n in (16, 17, 18, 20, 24, 28, 32)]      # node sweep
     lay += [(16, ppn) for ppn in (16, 17, 18, 20, 24, 28, 32)]                    # process sweep
     lay += [(1, ppn) for ppn in (32, 33, 34, 36, 40, 48, 56, 64)]                 # single node
@@ -189,7 +150,6 @@ def r_layouts():
 
 
 def set_rdebug(a, rng):
-    """2 nodes: every fixed algorithm on a few non-divisor ppn, with data checks."""
     sizes = sizes_per_octave(0.5, 1 << 20)
     lay = [(1, 17), (1, 33), (1, 64), (2, 17), (2, 24)]
     launches = [(f"Rdebug-{alg}", 2, 96, alg, "spin",
@@ -198,8 +158,6 @@ def set_rdebug(a, rng):
 
 
 def set_r(a, rng):
-    """Set R (r-sweep): 6 fixed algorithms, --r-per-octave sizes, per-call timing,
-    one launch per algorithm per session; data checks in session 0."""
     sizes = sizes_per_octave(a.r_per_octave, a.max_m)
     lay = r_layouts()
     launches = []
@@ -214,10 +172,6 @@ NIC_PPN = [8, 16, 24, 48]  # ppn whose place=spread NIC load differs from a real
 
 
 def set_ndebug(a, rng):
-    """NIC placement check on 2 nodes: the same layouts as sub-communicators of
-    a 96-rank launch with place=spread and place=nic, and as real ppn-rank
-    launches (place=compact, the reference). Session-major, 2 sessions.
-    circ_graph is left out."""
     sizes = sizes_per_octave(1, a.max_m)
     sizes = [m for m in sizes if m >= 1024]
     launches = []
@@ -245,8 +199,6 @@ IDLE_VARIANTS = [("spin", "spin"),                  # the default: MPI_Test ever
 
 
 def grouped(layouts, sizes, tag, rng, check, place=None):
-    """Requests grouped by layout (layouts in random order, sizes shuffled
-    within each), data checks first, all sync=call with 5 batches."""
     req = []
     if check:
         req = [bcast(m, n, q, tag + "-check", 1, check=True, place=place)
@@ -261,13 +213,6 @@ def grouped(layouts, sizes, tag, rng, check, place=None):
 
 
 def set_idebug(a, rng):
-    """Idle-rank check on 2 nodes: do sub-communicator layouts of a full
-    launch match real launches, and does the idle mode matter? Same layouts,
-    measured (1) in 2 x 96 launches under four idle modes,
-    (2) in a 2 x 48 launch (fewer idle ranks), (3) as real launches (the
-    reference: 2 x ppn, or 1 x ppn for the single-node layouts). 3
-    algorithms, 1 B - max_m one size per octave, 2 sessions, session-major.
-    Requests are grouped by layout so split mode keeps its members warm."""
     sizes = sizes_per_octave(1, a.max_m)
     full = [(2, q) for q in IDLE_PPN] + [(1, IDLE_PPN[0]), (1, IDLE_PPN[-1])]
     half = [(2, IDLE_PPN[0]), (2, IDLE_PPN[1]), (1, IDLE_PPN[0])]
@@ -287,7 +232,6 @@ def set_idebug(a, rng):
 
 
 def axis_values(top):
-    """1, 2, 3, 4, 6, 8, 12, ... up to top, and top itself (csel_tuner.layouts)."""
     out, k = {top}, 1
     while k <= top:
         out.add(k)
@@ -298,11 +242,6 @@ def axis_values(top):
 
 
 def set_switch(a, rng):
-    """Per-request algorithm switch check: the same requests with the
-    algorithm chosen per request (cvar.*, one launch, "S-req") and for the
-    whole launch (environment, one launch per algorithm, "S-env-<alg>"); the
-    times must agree. Layouts include single-node non-power-of-two ppn,
-    where circ_graph used to hang, and every algorithm's data is checked."""
     sizes = sizes_per_octave(0.5, a.max_m)
     lay = [l for l in [(2, 8), (a.nodes, a.ppn), (1, 24), (1, 48)] if l[0] <= a.nodes and l[1] <= a.ppn]
     req = []
@@ -318,19 +257,6 @@ def set_switch(a, rng):
 
 
 def set_validate(a, rng):
-    """Validation of a tuning file, at points the model builder did not
-    choose: --v-layouts layouts drawn at random from those it may use (N and
-    ppn in 1, 2, 3, 4, 6, 8, 12, ...), --v-per-octave sizes per octave.
-    Three plan directories, one launch each:
-      truth/    every algorithm, per request (cvar.*): the fastest at each point
-      default/  MPICH's own selection (auto)
-      tuned/    auto again, to be run with MPIR_CVAR_COLL_SELECTION_JSON_FILE set
-    groundtruth/score_live.py validate scores them. --v-algs replaces the
-    algorithms of truth/; those in --v-single-node-algs (e.g. release_gather)
-    are measured on the single-node layouts only, those in --v-hier-algs (e.g.
-    smp, a compositional algorithm) on the layouts with several nodes and several
-    ranks per node; run truth/ with the stage-1 tuning file loaded then, for
-    their inner calls."""
     allowed = [(n, q) for n in axis_values(a.nodes) for q in axis_values(a.ppn) if n * q > 1]
     lay = sorted(rng.sample(allowed, min(a.v_layouts, len(allowed))))
     sizes = [m for m in sizes_per_octave(a.v_per_octave, a.max_m) if m >= a.min_m]
@@ -357,12 +283,6 @@ V_OPS = {"allgatherv", "alltoallv", "gatherv", "scatterv", "reduce_scatter"}
 
 
 def set_live(a, rng):
-    """MPICH's own selection for many collectives in one launch (no algorithm forced): every
-    unit of --l-ops (OP or OP:inplace, comma-separated) at --v-layouts layouts (all, or that
-    many drawn at random) and --v-per-octave sizes from --min-m, repeated --l-reps times.
-    An operation with p blocks per buffer stops at max-m / (nodes x ppn), as collmodel's grid
-    does. Run it once with the built-in selection and once with
-    MPIR_CVAR_COLL_SELECTION_JSON_FILE set, and score with score_live.py compare."""
     allowed = [(n, q) for n in axis_values(a.nodes) for q in axis_values(a.ppn) if n * q > 1]
     lay = allowed if a.v_layouts >= len(allowed) else sorted(rng.sample(allowed, a.v_layouts))
     req = []
@@ -381,12 +301,6 @@ def set_live(a, rng):
 
 
 def set_forced(a, rng):
-    """Forced sweeps: each algorithm of --f-algs per request (cvar.*) at the layouts of
-    --f-layouts (NxPPN,... or all) and --per-octave sizes from --f-min-m to --f-max-m,
-    with each timing mode of --f-sync (call: a barrier before each call; batch: back to
-    back), --f-reps times, in random order. One launch of the whole allocation; tags
-    F-<sync>. Used to place the thresholds between two algorithms more finely than a
-    model's grid."""
     allowed = [(n, q) for n in axis_values(a.nodes) for q in axis_values(a.ppn) if n * q > 1]
     if a.f_layouts == "all":
         lay = allowed
@@ -406,7 +320,7 @@ def set_forced(a, rng):
 
 
 def main():
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(description='Generate mpisrv batch plans (docs/usage.md, section 9).')
     ap.add_argument("--set", required=True, choices=["debug", "A", "B", "Rdebug", "R", "Ndebug", "Idebug", "switch",
                                                         "validate", "forced", "live"])
     ap.add_argument("--out", required=True)

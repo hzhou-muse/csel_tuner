@@ -1,6 +1,3 @@
-"""End to end on recorded data: bin/collmodel --replay (v2, a collmodel/7 model whose fit is refit(data)),
-then bin/colltree.
-Needs pandas and replay data (replay/README.md); skipped without data."""
 import json
 import os
 import subprocess

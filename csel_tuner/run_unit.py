@@ -1,19 +1,3 @@
-"""One run unit: one operation (create, extend, growth anchors) on one collective under one variant,
-over one or more jobs, from a journal, to the model file.
-
-    u = coll_unit(a, tags, t_job, shared)       # a: collmodel's settings; shared: the launch kind's server
-    stop = u.run()                              # measure, then append the unit's block to --out
-
-coll_unit: the run of one unit (docs/design.md, section 12)
-    - journal: every request and reply, one record per job; --resume replays it
-    - transport: the server (live) or the recorded data (replay); measure() and probe() answer from
-      the journal first
-    - algorithms: each name bound to the coll_algo this run measures (bind_algos)
-    - strategy: create (precheck, restriction sets, a builder per set), extend (Extender: algorithms
-      or layouts added to a model, drift anchors) and growth anchors (GrowthGuard)
-    - record: a unit_record into the variant's runs; the variant appended to --out when it ends
-unit_record: what a finished run records: settings, mode, stop, complete, cost, jobs, details
-"""
 import json
 import math
 import os
@@ -43,7 +27,6 @@ VERSION = "collmodel 0.5"
 
 
 class _AlgCvars(dict):
-    """op -> its algorithm CVAR, MPIR_CVAR_<OP>_INTRA_ALGORITHM, for any op."""
     def __missing__(self, op):
         return "MPIR_CVAR_%s_INTRA_ALGORITHM" % op.upper()
 
@@ -71,12 +54,7 @@ class Terminated(Exception):
 
 
 class coll_unit:
-    """The run of one unit: one operation on one variant, over one or more jobs (this one and the
-    journal's earlier ones)."""
-
     def __init__(self, a, tags, t_job, shared=None):
-        """a: collmodel's settings for this unit (op, launch, inplace, counts set); t_job: when the
-        job started (--deadline); shared: {"srv": the launch kind's server} (live; None in replay)."""
         self.a, self.tags, self.t_job, self.shared = a, tags, t_job, shared
         self.t_start = time.time()
         self.base = self.model = self.srv = None
@@ -85,7 +63,6 @@ class coll_unit:
         self.state = {"layout": self.t_start, "slowest": 0.0}
 
     def run(self):
-        """Measure the unit, then append the variant to --out; the stop reason."""
         try:
             self.open()
             rec = self.extend() if self.base is not None else self.create()
@@ -99,8 +76,6 @@ class coll_unit:
     # ---- the job ---------------------------------------------------------------
 
     def open(self):
-        """The base model (--model), the journal (--resume: checked against this job's settings), the
-        transport, this job in the journal and the variant, and measure/probe through the journal."""
         a = self.a
         if a.model:
             mf = load_model(a.model)
@@ -162,7 +137,6 @@ class coll_unit:
         self.probe = make_probe(journal, probe, self.make_req, a.probe_m, self.on_reply)
 
     def settings(self, ppn_max, max_m, meta):
-        """This job's record in the journal: its start and hosts, and the settings a resume keeps."""
         a = self.a
         return {"start": round(self.t_start, 3), "mode": "replay" if a.replay else "live", "op": a.op,
                 "algs": a.algs, "seed": a.seed, "batches": a.batches, "sync": a.sync, "prune": a.prune,
@@ -176,7 +150,6 @@ class coll_unit:
                 "param_maps": {alg: pm.hash for alg, pm in sorted(a.maps.items())}}
 
     def on_reply(self, req, rep, j):
-        """A reply (from the journal: j its job there, else this job's) into the model of its algorithm."""
         jid = self.this_job if j is None else self.a._jobs_before + j
         alg = req_alg(req, self.a.op)
         n, q = req["p"] // req["ppn"], req["ppn"]
@@ -187,12 +160,9 @@ class coll_unit:
                                              anchor=req.get("tag") == "anchor", growth=req.get("tag") == "growth")
 
     def clock(self):
-        """Run seconds for the budget: live, the real elapsed time of all jobs (journal.clock); replay,
-        the recorded wall time of every measurement."""
         return self.measure.wall_us * 1e-6 if self.a.replay else self.journal.clock(self.t_start)
 
     def cost(self):
-        """Node-hours billed."""
         if self.a.replay:
             return self.measure.wall_us * 1e-6 * self.nodes / 3600
         return self.journal.billed(self.t_start) * self.nodes / 3600
@@ -203,7 +173,6 @@ class coll_unit:
         self.state["layout"] = now
 
     def stop_check(self):
-        """"deadline" when the slowest layout so far might not finish before --deadline, else None."""
         if self.a.deadline and self.t_job + self.a.deadline - time.time() < 1.5 * self.state["slowest"] + 10:
             return "deadline"
         return None
@@ -211,7 +180,6 @@ class coll_unit:
     # ---- strategies ----------------------------------------------------------------
 
     def extend(self):
-        """Add to the base model (extend()), then the growth anchors; the record."""
         a, m = self.a, self.model
         run = extend(a, m, self.measure, self.probe, self.inner_hash, self.clock, self.nodes, self.layouts,
                      self.on_layout, self.stop_check, self.cost)
@@ -232,8 +200,6 @@ class coll_unit:
         return rec
 
     def create(self):
-        """Precheck and restriction sets (--catalog), a builder per set (v2 for several algorithms, v1
-        for one), each later set keeping its share of the budget; then the growth anchors; the record."""
         a, m = self.a, self.model
         if a.catalog:
             sets = restriction_sets(a, m, catalog_algs(a)[0], self.probe)
@@ -303,8 +269,6 @@ class coll_unit:
     # ---- the end -------------------------------------------------------------------
 
     def finish(self, rec):
-        """The record into the variant's runs, the variant appended to --out, the journal's done
-        marker if the run is complete; the stop reason."""
         a, m, journal = self.a, self.model, self.journal
         if journal.salvage and not a.replay:
             print(f"salvage: the earlier jobs took {journal.earlier_seconds() * self.nodes / 3600:.3f} node-h, "
@@ -330,10 +294,6 @@ class coll_unit:
 
 
 class unit_record:
-    """What a finished run of a unit records (an entry of the variant's runs): its mode (create,
-    add), the settings it ran with, why it stopped, whether it is complete, its cost, the variant's
-    jobs it ran in, and the details of its mode (sets, anchors, layouts, growth anchors)."""
-
     def __init__(self, mode, stop, complete=True, node_h=None, n_measurements=0, details=None):
         self.mode, self.stop, self.complete = mode, stop, complete
         self.node_h, self.n_measurements = node_h, n_measurements
@@ -364,7 +324,6 @@ def req_key(req):
 
 
 def req_alg(req, op):
-    """The algorithm a request forces: replay names it, live sets the algorithm CVAR."""
     alg = req.get("alg") or req.get("cvar." + OPS[op], "auto")
     # buffer_swap has no CVAR value: its requests set the CVAR to auto and the launch's tuning file
     # (--inner-selection) selects it on device buffers
@@ -372,18 +331,6 @@ def req_alg(req, op):
 
 
 class Journal:
-    """The run's measurement log, for --resume. JSON lines:
-        {"time": t, "job": {...}}                  one per job: start, settings, allocation
-        {"time": t, "req": {...}, "rep": {...}}    one per measurement reply
-    Replies are flushed after each batch. Reading back stops at a line cut by
-    a kill, and the file is truncated there before new records are added.
-
-    A resumed job replays in order: the first request the journal does not
-    answer starts live measuring for good. With salvage set (this job measures
-    fewer algorithms than an earlier one, so its requests come in another
-    order), every request the journal answers is taken from it, in any order,
-    and a reply costs its job's seconds per reply."""
-
     def __init__(self, path, resume):
         self.path, self.cache, self.jobs, self.n_cached = path, {}, [], 0
         self.replayed = 0.0     # run seconds (all jobs) at the latest reply taken from the journal
@@ -443,10 +390,6 @@ class Journal:
         return sum(j["end"] - j["start"] for j in self.jobs)
 
     def clock(self, t_start):
-        """Run seconds for the budget: while replaying the journal, the time at
-        which the original run had reached the same point (so a resumed run
-        stops where an uninterrupted one would); once live, every earlier job
-        plus this one so far. Salvage: the replies taken plus this job so far."""
         if self.salvage:
             return self.reused + time.time() - t_start
         if not self.live:
@@ -454,15 +397,10 @@ class Journal:
         return self.earlier_seconds() + time.time() - t_start
 
     def billed(self, t_start):
-        """Run seconds the model is charged for: every job, or with salvage the
-        replies taken from earlier jobs plus this job."""
         return (self.reused if self.salvage else self.earlier_seconds()) + time.time() - t_start
 
 
 def resume_check(jobs, job):
-    """(error or None, algorithms dropped): a resumed job keeps the first job's
-    SAME_ON_RESUME settings, except that it may measure fewer algorithms than
-    every earlier job (a shorter explicit --algs list, a longer --exclude-algs)."""
     first = jobs[0]
     diff = [k for k in SAME_ON_RESUME if k not in ("algs", "exclude_algs")
             and first.get(k, RESUME_DEFAULTS.get(k)) != job.get(k, RESUME_DEFAULTS.get(k))]
@@ -490,8 +428,6 @@ def resume_check(jobs, job):
 # ---- transport -------------------------------------------------------------------
 
 def live(a, shared=None):
-    """(send, make_req, probe, layouts, sizes, nodes, ppn_max, max_m, meta, server). shared: {"srv": the
-    server of this launch kind, started by the launch kind's first unit, reused by the others}."""
     from csel_tuner.server import Server, Timeout
     # a forced algorithm whose restriction fails must fail, not run the default
     env = {"MPIR_CVAR_COLLECTIVE_FALLBACK": "error"}
@@ -573,7 +509,6 @@ def live(a, shared=None):
         return dict(op=a.op, m=m, p=n * ppn, ppn=ppn, batches=a.batches, sync=a.sync, **counts, **sel(alg), **theta)
 
     def retrying(call):
-        """call(), again on a fresh server if a call never returned (--timeout), up to 3 tries."""
         for attempt in range(3):
             try:
                 return call()
@@ -593,11 +528,6 @@ def live(a, shared=None):
         return {"status": "ok", "t_us": rep["t_us"], "wall_us": rep["wall_us"]}
 
     def send(reqs, occurrences, timeout_ok=False):
-        """The replies to reqs, in order. A batch that gets no reply in --timeout is sent again on a
-        fresh server, up to 3 tries. timeout_ok (growth anchors): a request without a reply gets
-        {"status": "timeout"} as its reply and is not sent again; the server is restarted for the
-        requests after it. The re-warm then uses at most the first request's size, so that a
-        timed-out re-warm stands for that request, and a cheap point is not preceded by a costly one."""
         if not timeout_ok:
             rewarm(reqs, rewarm_m)
             return [ok(rep) for rep in retrying(lambda: srv.measure_many(reqs))]
@@ -631,7 +561,6 @@ def live(a, shared=None):
 
 
 def replay(a):
-    """The same as live(), answered from the recorded data in replay/data."""
     sys.path.insert(0, os.path.join(REPO, "replay"))
     from common import FIXED, NODES, NoData, load_gt, load_sessions
     from replay_v2 import Replay2
@@ -679,13 +608,6 @@ def replay(a):
 
 
 def make_measure(journal, send, make_req, on_reply=None):
-    """measure(n, ppn, alg, [m, ...], tag=None, timeout_ok=False) -> [(t_us, wall_us), ...]:
-    answers from the journal where it has them, the rest measured as one batch
-    and journaled. send() also gets each request's occurrence count (how often
-    it was asked before), for an order-independent replay. on_reply(req, rep,
-    journal job index or None for this job) sees every answer, in order.
-    timeout_ok: a request without a reply in --timeout is answered (and journaled)
-    as a timeout, t_us None, instead of being retried (send())."""
     counts = {}
 
     def measure(n, ppn, alg, ms, tag=None, timeout_ok=False):
@@ -722,7 +644,6 @@ def make_measure(journal, send, make_req, on_reply=None):
 
 
 def reusing(measure, make_req):
-    """measure() that answers requests made before this call from their earlier replies (wall time 0)."""
     old = dict(measure.answered)
 
     def f(n, ppn, alg, ms):
@@ -740,8 +661,6 @@ def reusing(measure, make_req):
 
 
 def make_probe(journal, probe, make_req, probe_m, on_reply=None):
-    """probe(n, ppn, alg) -> (ok, msg): one call of the algorithm on the layout,
-    journaled like a measurement."""
     def f(n, ppn, alg):
         req = dict(make_req(n, ppn, alg, probe_m), batches=1, probe=1)
         rep = journal.take(req)
@@ -759,7 +678,6 @@ def make_probe(journal, probe, make_req, probe_m, on_reply=None):
 # ---- algorithms ------------------------------------------------------------------
 
 def catalog_algs(a):
-    """(catalog_entry objects of the op, restriction bit names) from --catalog, or (None, [])."""
     if not a.catalog:
         return None, []
     cat = catalog.load(a.catalog)
@@ -771,9 +689,6 @@ def catalog_algs(a):
 
 
 def run_algo(a, model, name, entry=None):
-    """The coll_algo this run measures `name` as: its catalog entry (entry, else a bare one), at its
-    param map (a.maps) or else at the leaf parameters of the server's CVAR values (none in replay;
-    a theta point the model has already is kept), compositional with this run's inner selection."""
     entry = entry or catalog_entry(a.op, name, {})
     theta = a.maps.get(name)
     if theta is None:
@@ -795,9 +710,6 @@ def run_algo(a, model, name, entry=None):
 
 
 def bind_algos(a, model):
-    """Set a.algo_of(name), the coll_algo this run measures an algorithm as (run_algo), and
-    a.model_of(name), its model in the variant (added if new; with this run's view of its catalog
-    entry). Returns model_of."""
     by_name = {x.name: x for x in catalog.load(a.catalog).algorithms(a.op)} if a.catalog else {}
     algos = {}
 
@@ -815,8 +727,6 @@ def bind_algos(a, model):
 
 
 def param_maps(a, base):
-    """{alg: param_map} the unit's algorithms are measured at: the model's (--model) and
-    --param-map's, which must agree; exits on a conflict."""
     try:
         have = model_maps(base) if base is not None else {}
     except ValueError as e:
@@ -845,17 +755,12 @@ def param_maps(a, base):
 
 
 def missing_inner(x, text):
-    """The sections of a compositional algorithm's inner calls that the tuning file (its text) has
-    no tree for (name=<section>-0, its base set, or the legacy name=<section>-auto), e.g.
-    ibcast-intra for nb."""
     names = set(json.loads(text)) if text else set()
     return sorted({i.section for i in x.inner
                    if "name=%s-auto" % i.section not in names and "name=%s-0" % i.section not in names})
 
 
 def compositional_names(a, algs):
-    """The algorithms left for later: --compositional, default those with an inner key
-    (for catalogs without the key: those restricted to hierarchical; nb and buffer_swap have it always)."""
     if a.compositional is not None:
         return [x for x in a.compositional.split(",") if x]
     has_inner = catalog.load(a.catalog).has_inner()
@@ -864,7 +769,6 @@ def compositional_names(a, algs):
 
 
 def unit_stage_map(a):
-    """{algorithm: stage} of this run's unit (a.op on a.launch), from --catalog."""
     st = Stages(catalog.load(a.catalog), [x for x in a.exclude_algs.split(",") if x])
     return {x.name: s for s, x, _ in st.unit_stages(a.op, a.launch)}
 
@@ -872,7 +776,6 @@ def unit_stage_map(a):
 # ---- strategy: create ------------------------------------------------------------
 
 def restriction_sets(a, model, algs, probe):
-    """Create: precheck and restriction sets from the catalog: [(mask, layouts, names)]."""
     if a.algs != ["all"]:
         known = {x.name for x in algs}
         bad = [x for x in a.algs if x not in known]
@@ -905,12 +808,10 @@ def restriction_sets(a, model, algs, probe):
 
 
 def rnd(x, nd=4):
-    """round, with NaN (no value) as JSON null"""
     return None if x != x else round(x, nd)
 
 
 def builder_meta(a, names, b):
-    """The builder's settings, stop and estimate."""
     if len(names) > 1:
         return {"tau_gm": a.tau_gm, "tau_p95": a.tau_p95, "prune": a.prune,
                 "measurements_per_alg": b.n_meas_alg,
@@ -924,16 +825,12 @@ def builder_meta(a, names, b):
 
 
 def builder_curves(b, names):
-    """{alg: {layout: curve}} of a set's builder (v1 for one algorithm, v2 for several)."""
     if len(names) == 1:
         return {names[0]: dict(b.curves)}
     return {alg: dict(cs) for alg, cs in b.curves.items()}
 
 
 def store_curves(model, built, model_of, sizes):
-    """The builders' curves into the model, one per (algorithm, layout): from the
-    builder of the layout's own restriction set (it sampled there against
-    every algorithm that runs there), else from set 0's."""
     pick = {}
     for mask, _, names, b in built:
         for alg, cs in builder_curves(b, names).items():
@@ -946,8 +843,6 @@ def store_curves(model, built, model_of, sizes):
 
 
 def drop_unfinished(b):
-    """After SIGTERM: keep only layouts whose recording finished (the history
-    entry is written last), in case the signal landed in the middle of one."""
     done = {h[0] for h in b.history}
     b.samplers = {l: s for l, s in b.samplers.items() if l in done}
     if isinstance(b.curves, dict) and b.curves and isinstance(next(iter(b.curves.values())), dict):
@@ -969,13 +864,10 @@ def parse_layouts(text, allowed):
 
 
 def curves_of(x):
-    """{layout: curve} of a model's fit ({} without one)."""
     return x.fit.curves if x is not None and x.fit is not None else {}
 
 
 def layout_order(lays):
-    """Layouts to visit: the initial layouts of the layout loop first (where a
-    new algorithm gets its full coarse pass), then the rest."""
     lays = sorted(lays)
     if not lays:
         return []
@@ -984,22 +876,16 @@ def layout_order(lays):
 
 
 class Extender:
-    """Sample algorithms into a model, one layout at a time (docs/design.md, section 12)."""
-
     def __init__(self, a, model, measure):
         self.a, self.model, self.measure = a, model, measure
         self.wall_us, self.n_meas, self.layouts = 0.0, 0, []
 
     def prior(self, alg, lay):
-        """The model's prediction of alg at lay, from at least 3 of its curves of the
-        same kind (single-node or not), or None (then its coarse pass is full)."""
         x = self.model.fitted().get(alg)
         cs = [l for l in curves_of(x) if (l[0] == 1) == (lay[0] == 1)]
         return x.predict(*lay) if len(cs) >= 3 else None
 
     def run_layout(self, lay, sample, feas):
-        """Sample the algorithms in `sample` that may run at lay, against every
-        algorithm the model has there. Returns the number of measurements."""
         m, grid = self.model, self.a.grid
         mask, left_out = m.masks.get(lay, 0), m.left_out()
         algs = [x for x in m.names() if x not in left_out and m.mask_of(x) & ~mask == 0 and x in feas.get(lay, ())
@@ -1027,8 +913,6 @@ class Extender:
 
 
 def anchors(a, model, measure, jobs_before):
-    """Remeasure a few points of the model's best algorithms at layouts earlier jobs
-    measured: (points, ratio geomean, ratio max) of new / earlier values."""
     m, grid = model, a.grid
     fitted = m.fitted()
     earlier = [(x.name, r) for x, r in m.records() if r["job"] < jobs_before and not r.get("anchor")
@@ -1064,10 +948,6 @@ def anchors(a, model, measure, jobs_before):
 
 
 def layout_algs(a, m, sample, by_name, stage, inner_text):
-    """The algorithms to measure at --layouts: those of --algs the model has, else all it has (then
-    --algs names only new ones); up to --max-stage, none that --exclude-algs leaves out of the catalog,
-    and a compositional one only with an --inner-selection that holds its inner trees. The ones in
-    sample always."""
     names, left_out = m.names(), m.left_out()
     named = [x for x in a.algs if x in names and x not in sample] if a.algs != ["all"] else []
     out = set(sample)
@@ -1090,7 +970,6 @@ def layout_algs(a, m, sample, by_name, stage, inner_text):
 
 
 def extend(a, model, measure, probe, inner_hash, clock, nodes, allocation, on_layout, stop_check, cost):
-    """Add algorithms (a.algs) or layouts (a.layouts) to the model. Returns the run record."""
     m = model
     algs, bits = catalog_algs(a)
     if algs is not None:
@@ -1235,7 +1114,6 @@ GROWTH_BW = (16, 4)                    # bandwidth band: the largest size divide
 
 
 def parse_ints(text, what):
-    """'1024,4k,16M' -> [1024, 4096, 16777216]."""
     out = []
     for x in filter(None, text.split(",")):
         k = x.strip().lower()
@@ -1248,8 +1126,6 @@ def parse_ints(text, what):
 
 
 def growth_layouts(a, allowed):
-    """The growth anchors' layouts in visiting order (ppn class, then N), their N ladder
-    and ppn classes."""
     allowed = set(allowed)
     nodes, ppn_max = max(n for n, _ in allowed), max(q for _, q in allowed)
     if a.growth_n:
@@ -1268,7 +1144,6 @@ def growth_layouts(a, allowed):
 
 
 def growth_sizes(a, sizes):
-    """The growth anchors' sizes, each snapped to the nearest size of the grid (in log)."""
     if list(sizes) == [0]:      # barrier
         return [0]
     want = parse_ints(a.growth_sizes, "--growth-sizes") if a.growth_sizes else \
@@ -1278,7 +1153,6 @@ def growth_sizes(a, sizes):
 
 
 def growth_spec(a):
-    """The anchors' settings as the job record keeps them (None without --growth-anchors)."""
     if not a.growth_anchors:
         return None
     spec = {"n": a.growth_n, "ppn": a.growth_ppn, "sizes": a.growth_sizes}
@@ -1288,11 +1162,6 @@ def growth_spec(a):
 
 
 def growth_anchors(a, model, measure, inner_hash, stop_check, on_layout, cost, allocation=None, probe=None):
-    """Measure the growth anchors: every modeled algorithm at every anchor layout and size where
-    it may run, points with a growth record in the model left out. The layouts come from the job's
-    allocation; one outside the model gets its precheck here and stays out of the model's layouts.
-    Points beyond the server's buffers are left out and counted. Returns the run record's
-    "growth_anchors" entry."""
     m = model
     lays, ns, qs = growth_layouts(a, allocation or m.layouts)
     sizes = growth_sizes(a, a.grid)
@@ -1386,16 +1255,6 @@ GROWTH_CALLS = 3    # calls of a request besides its batches: the untimed first 
 
 
 class GrowthGuard:
-    """Which growth anchors not to measure. A point is left out when
-    - an earlier run of the model timed out on it after at least this run's --timeout;
-    - it is at least as large as a point timed out or left out before: the same algorithm, at
-      least the nodes, ranks per node and size (the anchors come by ppn class, then N, then size,
-      so the smaller points come first);
-    - its predicted request time, GROWTH_CALLS + batches calls of the predicted call time, is above
-      max_s. The call time is, in this order: measured at the point (any record of the model); a
-      power law in N through the two largest smaller N (N > 1) at the same algorithm, ppn and size
-      (from one: linear in N); the model's curve of the algorithm at the layout."""
-
     def __init__(self, model, max_s, timeout, batches, sizes):
         self.m, self.max_s, self.calls, self.sizes = model, max_s, GROWTH_CALLS + batches, list(sizes)
         self.by, self.pos = {}, {}      # (alg, ppn, m) -> {N: [median t_us of each record]}; key -> records seen
@@ -1415,7 +1274,6 @@ class GrowthGuard:
             self.pos[k] = len(ms)
 
     def predict_us(self, alg, n, q, s):
-        """(the call time in µs, its source), or (None, None)."""
         self.refresh()
         at = {k: float(np.median(v)) for k, v in self.by.get((alg, q, s), {}).items()}
         if n in at:
@@ -1434,7 +1292,6 @@ class GrowthGuard:
             return None, None
 
     def check(self, alg, n, q, s):
-        """None to measure the point, else why it is left out (a dict for the run record)."""
         if (alg, n, q, s) in self.earlier:
             return {"why": "timeout after %g s in an earlier run" % self.earlier[(alg, n, q, s)]}
         for b in self.blocked:
@@ -1452,7 +1309,6 @@ class GrowthGuard:
 # ---- the output file ---------------------------------------------------------------
 
 def load_model(path, what="--model"):
-    """The variants of the model file at path (exits on an error), its merges printed once per file."""
     report = []
     try:
         vs = model_file.load(path, report)
@@ -1469,10 +1325,6 @@ _reported = set()
 
 
 def write_unit(path, unit, base=None):
-    """Append the unit's block to the model file at path (a new collmodel/7 file if there is none;
-    another model file there is refused, any other file replaced); with base (--model), the file
-    includes base, so its blocks hold only the units of the runs written to it. A block of a unit the
-    file has already merges onto it when the file is read (model_file.load)."""
     try:
         fmt = model_file.format_of(path)
     except OSError:

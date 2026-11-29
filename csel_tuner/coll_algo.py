@@ -1,26 +1,3 @@
-"""The identity of a measurable algorithm, and the catalog it comes from.
-
-    cat = catalog.load("coll_algorithms.txt")          # MPICH's src/mpi/coll/coll_algorithms.txt
-    x = coll_algo(cat.entry("bcast", "binomial"))      # a catalog algorithm
-    x.key()                                            # "binomial"
-    coll_algo(cat.entry("bcast", "circ_graph"), theta=param_map.default("bcast", "circ_graph")).key()
-                                                       # "circ_graph map=circ_graph@9c1e0b7d4a2f6e13"
-    coll_algo(cat.entry("bcast", "smp"), inner=coll_algo.auto("bcast", tree_text)).key()
-                                                       # "smp inner=3fa2c1d09b7e4a55"
-    x.mask(bits), x.leaf                               # 0, "MPIR_Bcast_intra_binomial"
-
-coll_algo: the full identity of something measurable; a different theta or inner selection is a
-different coll_algo (docs/design.md, section 15).
-    - catalog: a catalog_entry, a theta (None, a point {param: value} or an algo_params.param_map)
-      and, for a compositional entry, inner: the auto coll_algo its inner calls select with
-    - auto: MPICH's selection itself, with a tree (a tuning file's text) or none (the built-in one)
-    - restrictions: declared; a catalog entry's own, an auto algorithm's given or
-      parse_tree_restrictions()
-    - key(): the @algo header arguments of a model file
-catalog: the parsed coll_algorithms.txt; builds catalog_entry objects
-catalog_entry: one algorithm of a collective (name, leaf, restrictions, inner calls, parameters)
-inner_call: one inner call of a compositional entry (section@communicator[condition=value])
-"""
 import hashlib
 import json
 import re
@@ -34,12 +11,7 @@ GENERAL = {"nb": ("MPIR_Coll_nb", "i$coll-intra@comm"),
 
 
 class coll_algo:
-    """The identity of a measurable algorithm of one collective: a catalog entry with its theta and
-    inner selection, or MPICH's selection itself (auto) with its tree."""
-
     def __init__(self, entry, theta=None, inner=None, restrictions=None):
-        """entry: a catalog_entry; theta: None, {param: value} or a param_map; inner: the auto
-        coll_algo of a compositional entry's inner calls; restrictions: the entry's by default."""
         self.coll, self.entry, self.tree = entry.op, entry, None
         self.theta = dict(theta) if isinstance(theta, dict) else theta
         self.inner = inner
@@ -49,7 +21,6 @@ class coll_algo:
 
     @classmethod
     def auto(cls, coll, tree=None, restrictions=()):
-        """MPICH's selection for coll: with tree (a tuning file's text) or the built-in one (None)."""
         self = cls.__new__(cls)
         self.coll, self.entry, self.theta, self.inner = coll, None, None, None
         self.tree = None if tree is None else tree_text(tree)
@@ -73,8 +44,6 @@ class coll_algo:
         return self.entry is not None and bool(self.entry.inner)
 
     def key(self):
-        """The @algo header arguments: name, then theta (theta=p:v,... or map=rule@hash), then inner
-        (inner=<tree hash>); for auto, tree=<tree hash>."""
         out = [self.name]
         if isinstance(self.theta, dict) and self.theta:
             out.append("theta=" + ",".join("%s:%s" % (k, json.dumps(self.theta[k])) for k in sorted(self.theta)))
@@ -87,11 +56,9 @@ class coll_algo:
         return " ".join(out)
 
     def mask(self, bits):
-        """The OR of the restrictions' bits (bits: the restriction names, bit k = bits[k])."""
         return restriction_mask(self.restrictions, bits)
 
     def allowed(self, bits, s):
-        """Whether it runs in the restriction set s: its mask a subset of s."""
         return self.mask(bits) & ~s == 0
 
     def __eq__(self, other):
@@ -105,9 +72,6 @@ class coll_algo:
 
 
 def parse_tree_restrictions(tree, coll, entries):
-    """The default restrictions of auto for coll under tree: those every leaf it can reach has (the
-    AND of the leaves' masks). entries: the collective's catalog_entry objects; a leaf none of
-    them names counts as unrestricted. tree: a tuning file's text (subtrees "name=<section>")."""
     trees = {k[len("name="):]: v for k, v in json.loads(tree).items() if k.startswith("name=")}
     by_leaf = {e.leaf: e for e in entries}
     seen, leaves = set(), set()
@@ -145,7 +109,6 @@ def restriction_mask(restrictions, bits):
 
 
 def tree_text(text):
-    """A tuning file's text as a coll_algo keeps it: with a final newline; file_hash names it."""
     return text if text.endswith("\n") else text + "\n"
 
 
@@ -154,22 +117,6 @@ def file_hash(text):
 
 
 class catalog:
-    """MPICH's coll_algorithms.txt.
-
-    An algorithm's restrictions are conditions that must hold for it to run. The restrictive
-    conditions are the file's `restrictions:` section, each listed with its index ("11 -
-    MPIDI_CH4_release_gather: ..."), one numbering for every collective; files before that section
-    have them as the non-threshold entries of `conditions:`, numbered in file order. An algorithm's
-    mask is the OR of its restrictions' bits (0: unrestricted), and it runs in a restriction set S
-    (the mask of the conditions that are true) when its mask is a subset of S. MPICH files from
-    before restrictions became positive-only use `!c` (e.g. `!inplace`); each such restriction is
-    read as a condition of its own, numbered after the listed ones.
-
-    The general algorithms nb (MPIR_Coll_nb, the blocking call through its nonblocking form) and
-    buffer_swap (MPIR_Coll_buffer_swap, device buffers swapped for host buffers) run for every
-    blocking collective; their inner calls are written relative to the caller ($coll, comm, [k=v])
-    and filled in per collective. Catalogs without those inner keys get the same calls (GENERAL)."""
-
     def __init__(self, sections, conditions, indexed=None):
         self.sections = sections        # "bcast-intra" -> [(name, {key: value})]
         self.conditions = conditions    # name -> takes a threshold
@@ -211,10 +158,6 @@ class catalog:
         return cls(sections, conditions, indexed or None)
 
     def algorithms(self, op, kind="intra", nb=True):
-        """The op's catalog_entry objects in file order, then for a blocking op the general ones:
-        nb (implied for every blocking op) and buffer_swap (if the file lists it). Both are
-        compositional: nb on the op's nonblocking tree, buffer_swap on its host tree. Algorithms
-        with "disabled: 1" are left out: MPICH refuses them, forced or in a tuning file."""
         sec = "%s-%s" % (op, kind)
         if sec not in self.sections:
             raise KeyError("no section %s in coll_algorithms.txt" % sec)
@@ -229,21 +172,16 @@ class catalog:
         return out
 
     def entry(self, op, name):
-        """The op's catalog_entry of that name; KeyError if it has none."""
         for x in self.algorithms(op):
             if x.name == name:
                 return x
         raise KeyError("%s: no algorithm %s in coll_algorithms.txt" % (op, name))
 
     def has_inner(self):
-        """Whether any algorithm outside the general section has an inner key (older catalogs
-        have none)."""
         return any("inner" in keys for sec, algs in self.sections.items() if sec != "general"
                    for _, keys in algs)
 
     def restriction_bits(self):
-        """The restrictive (non-threshold) conditions in file order, then the
-        old-style negated restrictions in order of first use: bit k = [k]."""
         if self.indexed:
             bits = [self.indexed[k] for k in range(len(self.indexed))]
         else:
@@ -257,7 +195,6 @@ class catalog:
         return bits
 
     def check(self, op, kind="intra"):
-        """Every restriction of the op's algorithms is a restrictive condition."""
         bits = self.restriction_bits()
         for a in self.algorithms(op, kind):
             for r in a.restrictions:
@@ -266,9 +203,6 @@ class catalog:
 
 
 class catalog_entry:
-    """One algorithm of a collective in the catalog: its name, the CSEL leaf, restrictions, the
-    inner calls of a compositional one, and its leaf parameters (extra_params, cvar_params)."""
-
     def __init__(self, op, name, keys):
         self.op, self.name, self.keys = op, name, keys
         self.restrictions = [canon_condition(r.strip()) for r in keys.get("restrictions", "").split(",") if r.strip()]
@@ -285,9 +219,6 @@ class catalog_entry:
         self.leaf = keys.get("func_name") or leaf
 
     def params(self, cvar_values):
-        """The leaf parameters at the CVAR values the measurements ran with: ({name: value}, [missing
-        CVARs]). Each non-constant extra_params entry takes the value of MPIR_CVAR_<COLL>_<cvar_param>
-        (maint/gen_coll.py get_algo_extra_args); "name=value" entries are constants, not in the leaf."""
         out, missing = {}, []
         for name, cvar in zip(self.extra_params, self.cvar_params):
             if "=" in name:
@@ -312,9 +243,6 @@ class catalog_entry:
 
 
 class inner_call:
-    """An inner call: the section it selects from, the communicator (node_comm, node_roots_comm,
-    or comm: the caller's own) and the restrictions it sets, e.g. {"gpu_local": 0}."""
-
     def __init__(self, section, comm, cond=None):
         self.section, self.comm, self.cond = section, comm, cond or {}
 

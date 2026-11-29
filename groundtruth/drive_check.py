@@ -1,22 +1,4 @@
 #!/usr/bin/env python3
-"""Interactive-mode check: drive mpisrv through rank 0's stdin, as the model
-builder will. Standard library only (Python 3.6+).
-
-    python3 drive_check.py OUT_DIR [--nodes 2 --ppn 96 --alg binomial --idle spin]
-                                   [--layouts 2x8,2x48]
-
-Starts mpisrv without --plan through config.sh's launch(), so PALS mpiexec
-must forward stdin to rank 0 and rank 0's stdout back. Then:
-  1. op=info; the time to its reply is the startup time;
-  2. layouts (default 2 x 8 and 2 x 48), one size per octave from 1 B to MAX_M, sizes
-     shuffled, sync=call, 5 batches; this pass is repeated with the driver
-     waiting 0, 10 and 200 ms before every request (driver think time);
-  3. a request that does not fit (error reply expected; the server must go on);
-  4. op=quit; the launch must exit with 0.
-Writes OUT_DIR/I-drive-<alg>.jsonl (info record, then every reply with
-"gap_ms" and the driver's round trip "rtt_ms"), .stderr, and
-OUT_DIR/drive_report.txt; exits 1 if any step failed.
-"""
 import argparse
 import json
 import os
@@ -38,7 +20,6 @@ class Srv:
         self.sel.register(self.p.stdout, selectors.EVENT_READ)
 
     def ask(self, line, timeout):
-        """Send one request; return (reply dict, round trip in ms) or raise."""
         t0 = time.time()
         self.p.stdin.write(line + "\n")
         self.p.stdin.flush()
@@ -55,7 +36,7 @@ class Srv:
 
 
 def main():
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(description="Check driving mpisrv through rank 0's stdin (docs/usage.md, section 5).")
     ap.add_argument("out")
     ap.add_argument("--nodes", type=int, default=2)
     ap.add_argument("--ppn", type=int, default=96)

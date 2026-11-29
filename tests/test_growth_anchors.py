@@ -1,6 +1,3 @@
-"""bin/collmodel --growth-anchors: the fixed point set, its independence of
-the fit, restrictions, top-up with --model, and --resume; on recorded data.
-Needs pandas and replay data (replay/README.md); skipped without data."""
 import json
 import os
 import subprocess
@@ -39,13 +36,11 @@ def growth(u):
 
 
 def load_collmodel():
-    """csel_tuner.run_unit: what bin/collmodel runs for a unit."""
     from csel_tuner import run_unit
     return run_unit
 
 
 def test_point_set():
-    """The default ladder, ppn classes and sizes, and the overrides; no data needed."""
     cm = load_collmodel()
     allowed = [(n, q) for n in cm.axis_values(32) for q in cm.axis_values(96) if n * q > 1]
     a = SimpleNamespace(growth_n=None, growth_ppn=None, growth_sizes=None)
@@ -63,7 +58,6 @@ def test_point_set():
 
 
 def test_independent_of_fit():
-    """With anchors: the same sampling and curves as without, plus every algorithm at every point."""
     if not have_data():
         print("skipped: no replay data (replay/README.md)")
         return
@@ -81,8 +75,6 @@ def test_independent_of_fit():
 
 
 def test_restrictions_and_top_up():
-    """release_gather (single node only) is anchored only at N=1; a top-up adds the anchors to
-    a model without them, and a second top-up measures nothing."""
     if not have_data():
         print("skipped: no replay data")
         return
@@ -108,7 +100,6 @@ def test_restrictions_and_top_up():
 
 
 def test_resume():
-    """A journal cut in the anchor phase: --resume finishes it with the same records."""
     if not have_data():
         print("skipped: no replay data")
         return
@@ -132,8 +123,6 @@ def test_resume():
 
 
 def test_growth_classes_synthetic():
-    """growth.fit_exponent and classify on exact log p and p - 1 growth, with a single-node
-    offset and per-size intercepts."""
     import numpy as np
     from csel_tuner.growth import classify, fit_exponent
     lays = [(1, 2), (1, 8), (1, 32)] + [(2, q) for q in (1, 2, 4, 8, 16, 32)]
@@ -145,9 +134,6 @@ def test_growth_classes_synthetic():
 
 
 def test_guard_on_replay():
-    """colltree --guard-above: the classes from the anchors (ring linear in the latency band,
-    binomial logarithmic), and with a lower threshold a guarded branch above P whose choice
-    differs from the measured one."""
     if not have_data():
         print("skipped: no replay data")
         return
@@ -169,9 +155,6 @@ def test_guard_on_replay():
 
 
 def test_guard_synthetic():
-    """colltree's guarded(): above P, the branches for smaller comms go, a linear leaf is
-    replaced by the best candidate below the threshold at the leaf's largest comm size, an
-    unclear leaf stays, and splits whose sides then agree merge."""
     import numpy as np
     from csel_tuner.tree import fit_tree, json_tree
     import importlib.machinery

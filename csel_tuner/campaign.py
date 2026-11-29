@@ -1,12 +1,3 @@
-"""A collmodel invocation over several units: one after another, one server per launch kind.
-
-    coll_campaign(a).run()          # a: collmodel's parsed arguments (a.units)
-    plan(a)                         # --plan: the units' algorithms by stage, no run
-
-coll_campaign: the units (launch kind, collective, in place, counts), launch kinds outermost; a
-journal per unit (unit_slug) in the --log directory; a unit whose journal is done is skipped on
---resume; the job clock (--deadline, SIGTERM) stops the campaign in a unit, which --resume continues.
-"""
 import copy
 import os
 import signal
@@ -22,9 +13,6 @@ from .variant import default_tags, tag_str
 
 
 class coll_campaign:
-    """One collmodel invocation: its units one after another (a coll_unit each), one server per
-    launch kind, the job clock and SIGTERM over all of them."""
-
     def __init__(self, a):
         self.a = a
         self.left = list(a.units)       # the units not finished
@@ -53,8 +41,6 @@ class coll_campaign:
                               for launch, op, inplace, counts in self.left), file=sys.stderr)
 
     def run_one(self, unit, many, t_job):
-        """One unit: its settings (a copy of the campaign's), its journal, the launch kind's server;
-        the unit's stop reason (None: done in an earlier job)."""
         a = self.a
         launch, op, inplace, counts = unit
         tags = default_tags(op, launch, inplace, counts)
@@ -89,7 +75,6 @@ def on_sigterm(signum, frame):
 
 
 def plan(a):
-    """--plan: the units, their algorithms by stage and what each depends on."""
     st = Stages(catalog.load(a.catalog), [x for x in a.exclude_algs.split(",") if x])
     top = 0
     for launch, op, inplace, counts in a.units:
@@ -124,7 +109,6 @@ def plan(a):
 
 
 def parse_colls(text, counts="uniform"):
-    """--colls -> [(coll, inplace, counts)]."""
     inplace_colls = RECIPES["inplace"][0]
     out = []
     for item in filter(None, text.split(",")):
@@ -159,7 +143,6 @@ def unit_slug(tags):
 
 
 def journal_done(path):
-    """Whether a unit's journal ends with its "done" record (the unit's model was written)."""
     if not os.path.exists(path):
         return False
     with open(path) as f:

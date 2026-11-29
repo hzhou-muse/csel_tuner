@@ -1,9 +1,3 @@
-"""The model file (collmodel/7 and collparam/1, csel_tuner/model_file.py): a variant round-trips
-unchanged, the reader takes hand-edited text and stops on an edited tree, a malformed line or an
-@algo key that does not match its algorithm; a last block without @end is left out; blocks of one
-variant merge on load (later measurements replace earlier ones at their key, curves refit); an
-@algo's @fit and @data sections come in either order and either may be missing; a
-parameter file keeps each measurement's parameters and its map; append adds a block and its trees."""
 import gzip
 import json
 import os
@@ -79,7 +73,6 @@ def test_roundtrip():
 
 
 def test_hand_edited():
-    """Comments, blank lines, aligned columns, other indentation, gzip."""
     text = model_file.dumps([unit()], created="T")
     edited = text.replace("\n  layouts ", "\n\n    # a comment\nlayouts\t ").replace("      meas 1 2 1 ", "meas  1   2  1\t")
     assert model_file.dumps([roundtrip(edited)], created="T") == text
@@ -120,14 +113,12 @@ def test_errors():
 
 
 def algo_text(text, key):
-    """(head, the @algo section of that key, tail) of a file's text."""
     i = text.index("  @algo %s\n" % key)
     j = min(k for k in (text.find("\n  @algo ", i + 1), text.find("\n@end", i + 1)) if k > 0) + 1
     return text[:i], text[i:j], text[j:]
 
 
 def section(algo, name):
-    """(the @algo section without its @fit or @data section, that section)."""
     i = algo.index("    %s\n" % name)
     j = algo.find("\n    @", i + 1) + 1 or len(algo)
     return algo[:i] + algo[j:], algo[i:j]
@@ -156,8 +147,6 @@ def test_sections():
 
 
 def test_truncated_and_merge():
-    """A block cut short is left out; a second block of the variant merges onto the first: its
-    measurement replaces the earlier one at that key, the curves are refit, the jobs appended."""
     m = unit()
     later = variant("allgatherv", [(1, 2), (2, 8)], {"N": [1, 2], "ppn": [2, 8], "m": [1, 4]}, ["inplace", "pof2"],
                     tags=m.tags)

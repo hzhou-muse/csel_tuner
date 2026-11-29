@@ -1,4 +1,3 @@
-"""csel_tuner.interp: PCHIP and 2-D linear interpolation (numpy only)."""
 import os
 import sys
 

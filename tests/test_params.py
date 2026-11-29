@@ -1,7 +1,3 @@
-"""Param maps (csel_tuner/algo_params.py): rule modules, the map's identity and version check,
-measurements with their parameters in the .model file, bin/algoparam --refit, collmodel's map
-checks, and colltree's leaves with the theta of their region. The circ_graph rule itself:
-test_param_circ_graph.py."""
 import io
 import json
 import os
@@ -88,8 +84,6 @@ def test_identity():
 
 LAYS = [(1, 4), (2, 1), (2, 4)]
 def param_unit(op="bcast", pm=None, meas=True, launch="host", truth=None):
-    """A parameter model of circ_graph (algoparam's output): its map, and with meas its measurements
-    over chunk sizes."""
     pm = pm or param_map.default(op, "circ_graph")
     u = param_variant(default_tags(op, launch), LAYS, {"N": [1, 2], "ppn": [1, 4], "m": [1, 4 * M]})
     x = u.model(coll_algo(catalog_entry(op, "circ_graph", {})))
@@ -152,9 +146,6 @@ def test_algoparam_refit():
 
 
 def test_algoparam_refit_launch():
-    """A param-map file with a host and a gpu calibration of bcast (and ibcast, which carries each
-    map) and a host allreduce unit: --launch picks the unit, a refit in place replaces only that
-    launch kind's bcast family."""
     ap = tool("algoparam")
     gpu_truth = param_map.default("bcast", "circ_graph", F=16 * K, A=8 * K, Fb=64 * K, C=512 * K)
 
@@ -245,7 +236,6 @@ TLAYS = [(1, 2), (1, 4), (2, 1), (2, 2), (2, 4), (4, 4)]
 
 
 def walk(obj, x):
-    """The leaf {"algorithm=...": params} a CSEL subtree reaches at x (comm_size, msg_size, any)."""
     while True:
         for key, sub in obj.items():
             if key.startswith("algorithm="):

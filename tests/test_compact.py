@@ -1,5 +1,3 @@
-"""bin/colltree's options for a small default file: a joint fit of two models (--also), pruning
-by price (--leaf-cost), thresholds on a grid (--msg-grid, --comm-grid), and the layout --into writes."""
 import io
 import json
 import os
@@ -22,7 +20,6 @@ SIZES = [2 ** k for k in range(0, 21)]
 
 
 def model(curves, layouts=LAYOUTS):
-    """A bcast model; curves: {algorithm: (latency, bandwidth)}."""
     m = variant("bcast", layouts, {"N": [1, 2], "ppn": [1, 8], "m": [SIZES[0], SIZES[-1]]}, [], algorithms=dict.fromkeys(curves))
     m.masks = {lay: 0 for lay in layouts}
     for a, (lat, bw) in curves.items():
@@ -32,7 +29,6 @@ def model(curves, layouts=LAYOUTS):
 
 
 def build(models, *argv):
-    """The subtrees colltree writes for model files of these models, and its output."""
     with tempfile.TemporaryDirectory() as d:
         paths = []
         for i, m in enumerate(models):
@@ -57,7 +53,6 @@ def leaves(o):
 
 
 def test_leaf_cost_prices_a_split():
-    """Half the points gain 1 (log2) from a split: 0.5 of mean regret, for one leaf."""
     X = {"m": np.arange(100.0)}
     L = np.zeros((100, 2))
     L[:50, 0], L[50:, 1] = 1.0, 1.0
@@ -66,7 +61,6 @@ def test_leaf_cost_prices_a_split():
 
 
 def test_leaf_cost_keeps_max_regret():
-    """A split too cheap for the price stays if merging it passes --max-regret."""
     X = {"m": np.arange(100.0)}
     L = np.zeros((100, 2))
     L[0, 0], L[1:, 1] = 2.0, 0.05        # as one leaf: the first algorithm, 4x at point 0
@@ -88,7 +82,6 @@ def thresholds(o, name):
 
 
 def test_msg_grid():
-    """A crossover between grid values: the thresholds are powers of 4, also for the true sizes."""
     m = model({"short": (1.0, 1e3), "long": (50.0, 1e6)})
     assert any(t & (t - 1) or t % 3 != 1 for t in thresholds(build([m])["name=bcast-intra-0"], "msg_size"))
     got = thresholds(build([m], "--msg-grid", "4")["name=bcast-intra-0"], "msg_size")
@@ -96,8 +89,6 @@ def test_msg_grid():
 
 
 def test_also_fits_both():
-    """a is a little faster on the first model and much slower on the other: alone the first
-    model picks a, jointly b. Layouts and sizes of the two may differ."""
     one = model({"a": (1.0, 1e9), "b": (1.1, 1e9)})
     two = model({"a": (4.0, 1e9), "b": (1.0, 1e9)}, LAYOUTS[:3])
     assert leaves(build([one])["name=bcast-intra-0"]) == ["MPIR_Bcast_intra_a"]

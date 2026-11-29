@@ -1,18 +1,4 @@
 #!/usr/bin/env python3
-"""Check a batch-mode result directory (any plan set). Standard library only.
-
-    python3 check_r.py PLAN_DIR RESULT_DIR
-
-Per launch: done marker, exit code, coverage of the plan's requests (every
-seq answered with status ok), error replies, data checks, the placement
-record (node0_locals must match the reply's place: compact j, spread
-floor(j * n / ppn), nic that base moved to local rank = j mod nic_mod within
-its group of nic_mod; n = node size, j < ppn), the idle settings
-(MPISRV_IDLE / _IDLE_NS / _SPINUP_US against the launch's idle field), the
-node allocation (hosts and cabinets), the MPICH library and algorithm, and
-the topology warnings mpisrv reports (site config vs. binding and MPICH).
-Prints a report and exits 1 if anything is wrong.
-"""
 import json
 import os
 import sys
@@ -42,7 +28,7 @@ def cabinets(hosts):
 
 def main():
     if len(sys.argv) != 3:
-        sys.exit(__doc__)
+        sys.exit("usage: check_r.py PLAN_DIR RESULT_DIR (docs/usage.md, section 9)")
     plans, results = sys.argv[1], sys.argv[2]
     bad = []
     log = {}

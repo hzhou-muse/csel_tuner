@@ -1,26 +1,3 @@
-"""Replay builder v2 (csel_tuner/multi.py) on recorded data, scored by selection regret.
-
-    python3 replay/replay_v2.py [--seeds 3] [--budget 4] [--tag TAG] [--v1]
-        -> replay/results/v2_runs[_TAG].csv, replay/results/v2_curve[_TAG].csv
-    python3 replay/replay_v2.py --report TAG  -> replay/results/v2.md
-
-Needs replay/data (README.md). A run builds all recorded algorithms
-together from a blank start (the recorded layouts allowed, the recorded
-sizes as the grid). A measurement is one session's median (random session)
-times exp(N(0, 1%)), costing its wall time times the allocation's nodes, as
-in replay_v1.py.
-
-Score: the model's selection (argmin of the predicted T) at every recorded
-(N, ppn, m) point, against the ground truth: regret = T(selected) /
-T(fastest), geomean / p95 / max and total time / oracle (common.score),
-also split into measured and unmeasured layouts. The online estimate is
-the builder's own (random checks). The curve file scores the model after
-every 5th added layout.
-
---v1: the baseline of independent v1 builders (single.Builder, default
-settings, one per algorithm, the same seed); its selection is the argmin of
-their models and its cost the sum.
-"""
 import argparse
 import os
 import sys
@@ -40,7 +17,6 @@ NOISE = 0.01
 
 
 class Replay2:
-    """measure(n, ppn, alg, [m, ...]) from the recorded sessions."""
     def __init__(self, sessions, seed):
         self.g, self.seed = sessions, seed
         self.count = {}
@@ -55,12 +31,10 @@ class Replay2:
         return out
 
     def one(self, alg, n, ppn, m, k):
-        """The k-th measurement of (alg, n, ppn, m), whatever came before."""
         return replay_one(self.g, self.seed, alg, n, ppn, m, k, NOISE)
 
 
 def selection(predict, layouts, sizes):
-    """Series of selected algorithm names on (N, ppn, m); predict(n, ppn) -> log2 T rows (FIXED order)."""
     idx, sel = [], []
     for n, q in layouts:
         w = np.argmin(predict(n, q), axis=0)
@@ -70,7 +44,6 @@ def selection(predict, layouts, sizes):
 
 
 def evaluate(sel, w, measured):
-    """Regret scores of a selection: all points, measured and unmeasured layouts."""
     wn = w.droplevel("p")
     s = sel.reindex(wn.index)
     t = wn[FIXED].to_numpy()[np.arange(len(wn)), [FIXED.index(a) for a in s]]

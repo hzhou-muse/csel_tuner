@@ -1,6 +1,3 @@
-"""Restriction sets: the coll_algorithms.txt catalog, the precheck, the set
-plan, the dispatch subtree, and (with replay data) a two-set build through
-bin/collmodel and bin/colltree."""
 import json
 import os
 import subprocess
@@ -95,9 +92,6 @@ general:
 
 
 def test_general_inner():
-    """nb and buffer_swap: their inner calls filled in for the collective, from the catalog's
-    general section, and the same calls for a catalog without them (nb only: buffer_swap needs
-    the general entry)."""
     from csel_tuner.restrict import fixed_point
     text = CATALOG.replace("    4  - MPIDI_CH4_release_gather: MPIDI_POSIX_check_release_gather #if defined(MPIDI_CH4_SHM_POSIX)",
                            "    4  - MPIDI_CH4_release_gather: MPIDI_POSIX_check_release_gather #if defined(MPIDI_CH4_SHM_POSIX)\n"
@@ -135,8 +129,6 @@ OLD_CONDITIONS = """conditions:
 
 
 def test_old_style_negated_restriction():
-    """A file from before the restrictions section and positive-only restrictions: the
-    non-threshold conditions in file order, and !inplace a condition of its own."""
     a, b = CATALOG.index("restrictions:\n    0"), CATALOG.index("# ----\nbcast-intra")
     cat = load_catalog((CATALOG[:a] + OLD_CONDITIONS + "\n" + CATALOG[b:])
                   .replace("restrictions: not_inplace", "restrictions: !inplace"))
@@ -162,7 +154,6 @@ def test_precheck_and_sets():
 
 
 def test_infer_complementary():
-    """inplace / not_inplace decided by which of the two alltoall algorithms ran."""
     from csel_tuner.restrict import infer_mask
     cat = load_catalog()
     algs, bits = cat.algorithms("alltoall", nb=False), cat.restriction_bits()
@@ -201,8 +192,6 @@ def test_dispatch_and_choice():
 
 
 def test_masks_and_fixed_point():
-    """A compositional algorithm prechecked into a model: its restriction moves
-    the layouts where it runs to a new set; the two-stage check."""
     from csel_tuner.coll_algo import coll_algo
     from csel_tuner.restrict import fixed_point
     from helpers import named, variant
@@ -233,8 +222,6 @@ def test_masks_and_fixed_point():
 
 
 def test_left_out_unexpected():
-    """A restricted algorithm that fails where another one shows its restriction holds is left out,
-    and its fit dropped; a failure where the restriction does not hold is expected."""
     import numpy as np
     from csel_tuner.algo_model import algo_fit
     from helpers import named, variant
@@ -261,9 +248,6 @@ def have_data():
 
 
 def test_two_set_replay():
-    """release_gather replayed from MPICH's default on one node (which is
-    release_gather there): a second set on the single-node layouts, and a
-    tuning file that dispatches to it."""
     if not have_data():
         print("skipped: no replay data")
         return
@@ -298,10 +282,6 @@ def test_two_set_replay():
 
 
 def test_compositional_add_replay():
-    """smp (replayed from scatter_ring_allgather on the layouts with several
-    nodes and ranks per node) added to a model with the first tuning file
-    loaded: a set 0x8 (hierarchical in the fixture's numbering) over smp and
-    the algorithms allowed there, and a file that dispatches to it."""
     if not have_data():
         print("skipped: no replay data")
         return

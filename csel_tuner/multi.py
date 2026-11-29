@@ -1,54 +1,9 @@
-"""Collective model builder v2: all algorithms of one collective, sampled for selection.
-
-    b = Builder2(measure, algs, layouts, sizes, n_max=32, ppn_max=96).run(budget_node_h=3)
-    b.model().select(n, ppn) -> (index into algs of the predicted best at each size, log2 T of it)
-
-measure(n, ppn, alg, [m, ...]) -> [(t_us, wall_us), ...]: one batch of
-requests for one algorithm (live: the algorithm goes in each request as
-cvar.*; replay: replay/replay_v2.py). The goal is the optimum model, the
-fastest algorithm and its time at every (N, ppn, m), and the per-algorithm
-models only need to be accurate where an algorithm can win.
-
-1. MultiSampler, one layout, every algorithm (built on single.GridSampler):
-   - coarse pass of every algorithm (every `step` grid sizes; algorithms in
-     `sparse` every `sparse_step`);
-   - an algorithm is a contender on a size interval if its curve comes
-     within `margin` of the envelope (the best curve) somewhere on it; the
-     m sampler refines an algorithm only on such intervals. A sparse
-     algorithm that turns out to be a contender here gets the full coarse
-     grid first;
-   - crossovers: where the envelope's winner changes between two grid
-     sizes, both algorithms are measured at the midpoints of the bracket
-     until it is one grid step wide (the winner is decided by measured
-     values).
-2. OptimumModel: one single.LayoutModel per algorithm; selection = argmin
-   of the predicted log2 T.
-3. Builder2, the layout loop (shared by all algorithms), as v1:
-   initial grid, then checks (predict, then measure): risk candidates
-   between adjacent measured layouts, scored by the gap in octaves times the
-   RMS difference of the two neighbours' envelopes plus the fraction of
-   sizes whose winner differs; every `check_every`-th check is a random
-   unmeasured layout, measured in full (every algorithm on the coarse grid),
-   and the regret of the predicted selection there, T(selected) /
-   T(fastest) at the coarse sizes, is the error estimate (geomean and p95
-   pooled over the last `k_est` random checks).
-   - An algorithm is sparse when, at every measured layout and size, it is
-     more than `dom_margin` slower than the envelope; random checks still
-     measure it in full, so it comes back if it starts to compete.
-   - Stop at the target (geomean regret <= tau_gm and p95 <= tau_p95), at a
-     plateau (neither excess regret improved by the factor `plateau` over
-     the k_est random checks before), at the budget, or when every allowed
-     layout is measured.
-"""
 import numpy as np
 
 from .single import GridSampler, LayoutModel, candidate_layouts, initial_layouts
 
 
 def known_sampler(measure, sizes, vals, curve, sampler_kw=None):
-    """A GridSampler holding earlier measurements (vals: {grid index: [log2 T]})
-    whose prior is the stored curve, so its curve stays the stored one until
-    new measurements move it (the residuals at the measured sizes are zero)."""
     g = GridSampler(measure, sizes, prior=curve, init=[], **(sampler_kw or {}))
     g.vals = {i: list(v) for i, v in vals.items()}
     return g
@@ -57,16 +12,6 @@ def known_sampler(measure, sizes, vals, curve, sampler_kw=None):
 class MultiSampler:
     def __init__(self, measure, algs, sizes, step=8, sparse_step=16, margin=1.3, sparse=(), full=False,
                  prior=None, prune=2.0, sampler_kw=None, known=None):
-        """measure(alg, [m, ...]) -> [t, ...]. full: every algorithm on the
-        coarse grid (a random check), sparse algorithms included. prior: the
-        model's prediction here (log2 T), one row per algorithm or {alg: row}
-        for some, or None; an algorithm with a prior skips the sizes in its
-        coarse pass where it is predicted more than `prune` slower than the
-        predicted best (unless full), and its curve is the prior corrected by
-        the measured residuals. known: {alg: GridSampler} of algorithms
-        measured here before (known_sampler); they count for the envelope and
-        the pruning but are not sampled again, except at crossovers with the
-        sampled ones."""
         self.measure, self.algs, self.sizes = measure, list(algs), np.asarray(sizes)
         self.step, self.sparse_step, self.margin = step, sparse_step, margin
         self.sparse = set() if full else set(sparse)
@@ -85,7 +30,6 @@ class MultiSampler:
         return np.min([self.curve(a) for a in self.algs], axis=0)
 
     def contends(self, a, i, j, env):
-        """Is algorithm a within margin of the envelope somewhere in [i, j]?"""
         return bool(np.min(self.curve(a)[i:j + 1] - env[i:j + 1]) <= np.log2(self.margin))
 
     def run(self):
@@ -124,7 +68,6 @@ class MultiSampler:
         return self
 
     def winner(self, i):
-        """Index of the best algorithm measured at grid index i (None if any is missing)."""
         if any(i not in self.g[a].vals for a in self.algs):
             return None
         return int(np.argmin([self.g[a].y(i) for a in self.algs]))
@@ -162,12 +105,10 @@ class MultiSampler:
 
 class OptimumModel:
     def __init__(self, algs, curves, penalty=True):
-        """curves: {alg: {(n, ppn): log2 T at every grid size}}."""
         self.algs = list(algs)
         self.models = {a: LayoutModel(curves[a], penalty) for a in self.algs}
 
     def predict(self, n, ppn):
-        """log2 T, one row per algorithm."""
         return np.array([self.models[a].predict(n, ppn) for a in self.algs])
 
     def select(self, n, ppn):
@@ -180,7 +121,6 @@ class Builder2:
     def __init__(self, measure, algs, layouts, sizes, n_max, ppn_max, step=8, sparse_step=16, margin=1.3,
                  dom_margin=1.5, prune=2.0, check_every=3, k_est=4, tau_gm=1.02, tau_p95=1.10, plateau=0.9,
                  seed=0, penalty=True, sampler_kw=None, clock=None):
-        """measure(n, ppn, alg, [m, ...]) -> [(t_us, wall_us), ...]."""
         self.measure, self.algs = measure, list(algs)
         self.allowed = sorted(set(layouts))
         self.sizes = np.asarray(sizes)
@@ -228,7 +168,6 @@ class Builder2:
             self.on_layout(self)
 
     def update_sparse(self):
-        """Algorithms more than dom_margin slower than the envelope at every measured point."""
         sp = set()
         for a in self.algs:
             lays = [l for l in self.samplers if l in self.curves[a]]
@@ -241,8 +180,6 @@ class Builder2:
         return OptimumModel(self.algs, self.curves, self.penalty if penalty is None else penalty)
 
     def envelope(self, lay):
-        """Best log2 T and its algorithm index at every size of a measured
-        layout (pruned stretches filled from the model's prior)."""
         c = np.array([self.samplers[lay].curve(a) for a in self.algs])
         return c.min(axis=0), c.argmin(axis=0)
 
@@ -268,7 +205,6 @@ class Builder2:
         self.checks.append((lay, kind, gm, p95, self.wall_us, r))
 
     def estimate(self, last=0):
-        """(geomean, p95) regret pooled over random checks [-(last + k_est), -last)."""
         rc = [c for c in self.checks if c[1] == "random"]
         rc = rc[len(rc) - last - self.k_est:len(rc) - last] if len(rc) >= last + self.k_est else []
         if not rc:
@@ -316,11 +252,9 @@ class Builder2:
         return self
 
     def spent(self):
-        """Node-hours so far: elapsed time (clock) or summed request wall time, times the billed nodes."""
         return (self.clock() if self.clock else self.wall_us * 1e-6) * self.billed / 3600
 
     def halt(self):
-        """Ask stop_check whether to stop before the next layout; record why."""
         why = self.stop_check() if self.stop_check else None
         if why:
             self.stop = why

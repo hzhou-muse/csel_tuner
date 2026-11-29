@@ -1,29 +1,3 @@
-"""Coarse growth classes of the algorithms, from a model's growth anchors.
-
-    python3 -m csel_tuner.growth MODEL.json [--unit KEY=VALUE,...] [--linear-above 0.7]
-
-The growth anchors (collmodel --growth-anchors) measure every algorithm at a
-fixed set of layouts and sizes. Per algorithm and size band (latency: m <=
-LAT_MAX; bandwidth: above), a least-squares fit of
-
-    log2 t = e * log2 p + c(m) + d * [N = 1] (+ f * [p is a power of two])
-
-with an intercept per size, a term for single-node layouts (no network) and,
-where the layouts mix powers of two and others, a pof2 term; e is the
-growth exponent in the communicator size. A bootstrap over the layouts gives
-its 90% interval. Over p = 2..64, t ~ log2 p has a log-log slope of about 0.5
-and t ~ p - 1 about 1.2; the class is
-
-    linear       the interval lies above --linear-above (0.7)
-    logarithmic  it lies below
-    unclear      it contains the threshold (or the fit has too few layouts)
-
-The classes are coarse on purpose: anchors from a few nodes cannot tell
-log p from k log_k p, or anything that shows only at large p. Each class is
-compared with the pattern expected from the algorithm's name (ring,
-pairwise, linear and the like are expected to be linear in the latency
-band); a mismatch is reported, not overridden.
-"""
 import argparse
 import re
 import sys
@@ -37,7 +11,6 @@ MIN_LAYOUTS = 4
 
 
 def anchor_records(model):
-    """{alg: [(N, ppn, m, median t)]} of the model's growth-anchor records."""
     out = {}
     for x, r in model.records():
         if r.get("growth"):
@@ -46,7 +19,6 @@ def anchor_records(model):
 
 
 def fit_exponent(rows, rng=None, boots=200):
-    """(e, lo, hi, layouts) for rows [(N, ppn, m, t)] of one band; None if too few layouts."""
     lays = sorted({(n, q) for n, q, _, _ in rows})
     if len(lays) < MIN_LAYOUTS or len({n * q for n, q in lays}) < 3:
         return None
@@ -94,8 +66,6 @@ def expected(alg):
 
 
 def classes(model, linear_above=LINEAR_ABOVE):
-    """{alg: {"lat": (class, fit), "bw": (class, fit)}} from the model's growth anchors; an
-    algorithm without anchors is absent."""
     out = {}
     for alg, rows in anchor_records(model).items():
         rec = {}
@@ -108,7 +78,6 @@ def classes(model, linear_above=LINEAR_ABOVE):
 
 
 def table(model, cls):
-    """Markdown lines of the class table."""
     lines = [f"### {model.op} ({', '.join(f'{k}={v}' for k, v in sorted(model.tags.items()) if k != 'coll')})", "",
              "| algorithm | latency e [90%] | class | bandwidth e [90%] | class | expected (latency) |",
              "|---|---|---|---|---|---|"]
@@ -126,7 +95,7 @@ def table(model, cls):
 def main(argv=None):
     from csel_tuner import model_file
     from csel_tuner.variant import tags_match
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(description="Coarse growth classes of the algorithms, from a model's growth anchors.")
     ap.add_argument("model", nargs="+")
     ap.add_argument("--unit", help="KEY=VALUE,... tags of the units to report (default: all)")
     ap.add_argument("--linear-above", type=float, default=LINEAR_ABOVE)

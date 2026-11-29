@@ -1,6 +1,3 @@
-"""algo_model: data and fit apart (either empty), the refit from measurements (the same curve as
-the sampler's without a prior), the merge of a later block (measurements by key, prechecks by
-layout, curves refit), left_out, and an algo_param_model's key with its parameters."""
 import os
 import sys
 
@@ -38,8 +35,6 @@ def test_empty_and_refit():
 
 
 def test_refit_from_data():
-    """refit(data): order-independent; a layout measured over part of the grid takes the shape of the
-    base layouts (measured at both ends) beyond its points, not an extrapolation of its own."""
     import random
     x = algo_model(coll_algo(catalog_entry("bcast", "binomial", {})))
     base = [(2, 1), (2, 4), (4, 1), (4, 4), (8, 2)]

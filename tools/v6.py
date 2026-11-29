@@ -1,13 +1,3 @@
-"""collmodel/6, the text model file before collmodel/7, for the converters only
-(tools/convert_v6.py, tools/convert_legacy.py): its reader and writer (unit dicts, the collmodel/5
-JSON unit), the adapters between a unit dict and a variant, and the resolution of its includes
-(a later unit replaces an earlier one with the same tags as a whole).
-
-    units, includes = read_all("old.model")            # unit dicts, include lines
-    v = variant_from_v6(units[0])                      # a select_variant, or a param_variant for a
-                                                       # param-map unit (tags kind=param_map)
-    units = resolve("old.model")                       # every unit, includes resolved
-"""
 import gzip
 import hashlib
 import json
@@ -30,8 +20,6 @@ FIT_VERSION = 2          # 2: the penalty a(m) of each algorithm stored; 1 refit
 
 
 def resolve(path, _stack=()):
-    """The unit dicts of a collmodel/6 file with those of its includes, depth-first; a later unit
-    replaces an earlier one with the same tags (ValueError: a cycle, a missing or changed include)."""
     real = os.path.realpath(path)
     if real in _stack:
         raise ValueError("%s: include cycle" % path)
@@ -63,7 +51,6 @@ _BARE = re.compile(r"^[A-Za-z0-9_.+:-]+$")
 
 
 def is_text_model(head):
-    """Whether the first bytes of a file are a collmodel/6 file (gzip is unwrapped by read)."""
     return head.lstrip()[:len(MAGIC)] == MAGIC.encode()
 
 
@@ -75,20 +62,16 @@ def _text(path):
 
 
 def read(path):
-    """The units (as collmodel/5 unit dicts, for model.Model.from_dict) and the created stamp of a
-    .model file, gzipped or not; ParseError for a file with includes (see read_all)."""
     return loads(_text(path), path)
 
 
 def read_all(path):
-    """The units and the include lines ([{"path", "sha256"}], unresolved) of a .model file."""
     includes = []
     units, _ = loads(_text(path), path, includes)
     return units, includes
 
 
 def write(path_or_file, units, created, includes=()):
-    """units: collmodel/5 unit dicts (Model.to_dict); includes: [{"path", "sha256"}]."""
     text = dumps(units, created, includes)
     if hasattr(path_or_file, "write"):
         path_or_file.write(text)
@@ -121,7 +104,6 @@ def _params_key(d):
 
 
 def _num(x):
-    """A number as the JSON writer would give it, so text and JSON round trips agree."""
     return json.dumps(x)
 
 
@@ -142,7 +124,6 @@ def _sha(h):
 
 
 def _path_word(p):
-    """A path as a bare word, or as JSON where it has blanks or starts like JSON."""
     p = str(p)
     if not p or "\n" in p:
         raise ValueError("include path %r" % p)
@@ -154,7 +135,6 @@ def _lay(n, ppn):
 
 
 def _bare_json(s):
-    """A bare word that reads as JSON (a number, true, false, null), else None."""
     try:
         return json.loads(s)
     except ValueError:
@@ -162,7 +142,6 @@ def _bare_json(s):
 
 
 def _tag_value(v):
-    """A string as a bare word where it reads back as that string, else JSON."""
     if isinstance(v, str) and _BARE.match(v) and _bare_json(v) is None and v != "null":
         return v
     return _js(v)
@@ -259,7 +238,6 @@ class ParseError(ValueError):
 
 
 def loads(text, path="<model>", includes=None):
-    """[unit dict], created; the include lines appended to includes (a list), else refused."""
     lines = text.split("\n")
     if lines and lines[-1] == "":
         lines.pop()
@@ -337,7 +315,6 @@ def loads(text, path="<model>", includes=None):
 
 
 def _include(rest, fail):
-    """'PATH [sha256=HEX]' -> {"path", "sha256"}."""
     s = rest.strip()
     if s.startswith('"'):
         p, end = json.JSONDecoder().raw_decode(s)
@@ -354,8 +331,6 @@ def _include(rest, fail):
 
 
 def _keyvals(text, fail):
-    """'a=b c={"x":1}' -> {"a": "b", "c": {"x": 1}}: a value starting with {, [ or " is JSON,
-    else a bare word."""
     out, s, dec = {}, text.strip(), json.JSONDecoder()
     while s:
         k, eq, s = s.partition("=")
@@ -391,8 +366,6 @@ def _parse_lay(s):
 
 
 def _number(s):
-    """A number as the writer gives it (json.dumps): an int unless it has a point or an exponent
-    (so "nan" and "inf" are refused)."""
     return float(s) if "." in s or "e" in s or "E" in s else int(s)
 
 
@@ -473,7 +446,6 @@ def _algo_line(u, alg, key, rest, f, fail):
 
 
 def _finish(u, path):
-    """The unit dict as model.Model.from_dict takes it (masks over the layouts, 0 by default)."""
     masks = u.pop("_masks")
     u.pop("_params")
     for lay in masks:
@@ -487,15 +459,12 @@ def _finish(u, path):
 
 
 def flat_tags(tags):
-    """A collmodel/6 unit's tags with its "variant" flattened, coll first."""
     out = {k: v for k, v in tags.items() if k != "variant"}
     out.update(tags.get("variant", {}))
     return dict({"coll": out.pop("coll")}, **out)
 
 
 def map_of(alg, d):
-    """The param map of a collmodel/6 entry (its stored hash is of the earlier identity, which named
-    the algorithm: not checked); ValueError for another rule version."""
     return param_map.from_dict(alg, {k: v for k, v in d.items() if k != "hash"})
 
 
@@ -511,9 +480,6 @@ def entry_of(op, name, info):
 
 
 def param_from_v6(d, path=""):
-    """A param_variant from a param-map unit of a collmodel/6 file (tags kind=param_map, algoparam's
-    output): its tags without kind, each algorithm's records with their parameters, its map as the
-    fit (a map of another rule version kept raw, as stale_map, for algoparam --refit)."""
     tags = flat_tags(d["tags"])
     tags.pop("kind")
     v = param_variant(tags, d["layouts"], d["domain"], [canon_condition(c) for c in d["conditions"]])
@@ -533,10 +499,6 @@ def param_from_v6(d, path=""):
 
 
 def variant_from_v6(d, path=""):
-    """A select_variant from a collmodel/6 unit dict (read), or a param_variant for a param-map unit
-    (param_from_v6). An algorithm's records under other inner selections than its curves' go to
-    models of their own (one coll_algo per inner selection); a curve to the model of the latest
-    measurement at its layout (else of fit_inner); its prechecks to the model with its curves."""
     if d["tags"].get("kind") == "param_map":
         return param_from_v6(d, path)
     tags = flat_tags(d["tags"])
@@ -595,9 +557,6 @@ def variant_from_v6(d, path=""):
 
 
 def variant_to_v6(v):
-    """The collmodel/6 unit dict of a select_variant (what modelfile.dumps writes): one section per
-    algorithm name, its models' curves together (fitted()); ValueError for two models of one name
-    under the same inner selection."""
     if isinstance(v, param_variant):
         return param_to_v6(v)
     r6 = lambda x: [round(float(y), 6) for y in x]
@@ -652,7 +611,6 @@ def variant_to_v6(v):
 
 
 def param_to_v6(v):
-    """The collmodel/6 param-map unit of a param_variant (tags kind=param_map), as algoparam wrote it."""
     tags = {"coll": v.coll, "variant": {k: v.tags[k] for k in RECIPES if k in v.tags}}
     tags.update({k: val for k, val in v.tags.items() if k != "coll" and k not in RECIPES}, kind="param_map")
     algorithms, meas = {}, []

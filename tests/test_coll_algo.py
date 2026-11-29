@@ -1,5 +1,3 @@
-"""coll_algo: the key of each kind (plain, theta point, param map, inner, auto with and without a
-tree), restrictions and mask, and parse_tree_restrictions over a tuning file."""
 import json
 import os
 import sys
@@ -54,8 +52,6 @@ def test_restrictions():
 
 
 def test_tree_restrictions():
-    """The AND of the reachable leaves' restrictions, following call=; other collectives' sections
-    and unknown leaves (unrestricted) count as the docstring says."""
     t = {"name=bcast-intra-0": {"pof2": "call=bcast-intra-x", "any": {"algorithm=MPIR_Bcast_intra_smp": {}}},
          "name=bcast-intra-x": {"algorithm=MPIR_Bcast_intra_scatter_ring": {}},
          "name=allreduce-intra-0": {"algorithm=MPIR_Allreduce_intra_ring": {}}}

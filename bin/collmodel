@@ -1,144 +1,4 @@
 #!/usr/bin/env python3
-"""Build models T(N, ppn, m) of a collective's algorithms.
-
-The algorithms of --algs (one: builder v1, csel_tuner/single.py; several, sampled for
-selection: builder v2, multi.py; per-request algorithms need MPISRV_CVAR_SWITCH=1) into a unit
-of a model file (collmodel/7 text, docs/model_file.md: per variant, each algorithm's
-measurements and the fit derived from them). The unit is named by its tags (--op, --inplace,
---counts, --launch) and appended to --out when its run ends; with --model, --out includes the
---model file (docs/model_file.md, "Loading"); --merge combines model files into one
-self-contained file. --colls and --launch measure several units in one run, one after another,
-one server launch per launch kind, a journal per unit in the --log directory
-(csel_tuner/campaign.py; one unit's run: csel_tuner/run_unit.py).
-
-Create a model, live through the benchmark server, one launch of the whole
-allocation (launch/config.sh with the site file launch/sites/<site>.sh):
-
-    bin/collmodel --algs binomial,scatter_ring_allgather,circ_graph --out bcast.model \\
-        --site aurora --nodes 32 --ppn 96 --log bcast.log [--deadline 3300]
-
-or with any launcher (mpisrv and its max-m argument are appended):
-
-    bin/collmodel --algs binomial,tree --out bcast.model --launcher "mpiexec -n 64 -ppn 32"
-
-All of the op's algorithms, restricted ones included (docs/design.md,
-section 11), from the build's coll_algorithms.txt:
-
-    bin/collmodel --algs all --catalog $MPICH_SRC/src/mpi/coll/coll_algorithms.txt \\
-        --out bcast.model --site aurora --nodes 8 --ppn 96 --log bcast.log
-
-With --catalog the run starts with a precheck: one probe call of
-every algorithm at every allowed layout (the server runs with
-MPIR_CVAR_COLLECTIVE_FALLBACK=error, so an algorithm whose restriction
-fails returns an error). From it each layout gets the set of restrictive
-conditions that hold there, and the builder runs once per restriction set:
-set 0 (the unrestricted algorithms) on every layout, then each set S on the
-layouts whose conditions are exactly S. Compositional algorithms (those
-with an inner key, e.g. smp; --compositional) are left out: their inner
-calls go through the selection being built, so they are added afterwards.
-
-Add to a model (docs/design.md, section 12): algorithms, or layouts for the
-algorithms it has, at the cost of the new measurements only:
-
-    bin/collmodel --model bcast.model --algs pipelined_tree --catalog ... --out bcast2.model ...
-    bin/collmodel --model bcast.model --layouts 4x24,16x8 --catalog ... --out bcast2.model ...
-
-A new algorithm is prechecked at every layout (a new restriction may move
-layouts to a new set) and sampled at the layouts the model has measured
-where it may run: a coarse pass, skipping the sizes where its prediction
-from the layouts done so far is more than --prune slower than the best of
-the model, then refinement where it comes near the best, and crossovers
-with the model's algorithms measured on both sides. A new layout gets every
-algorithm allowed there. Each run first remeasures a few points of the
-model's best algorithms (anchors, --anchors) and reports their ratio to the
-earlier values: the drift between jobs.
-
-A compositional algorithm is added with the tuning file of its inner calls
-loaded in the launch (MPIR_CVAR_COLL_SELECTION_JSON_FILE), after a check
-that those inner calls cannot run a compositional algorithm themselves:
-
-    bin/colltree bcast.model --out bcast_tuning.json
-    bin/collmodel --model bcast.model --algs smp --inner-selection bcast_tuning.json --catalog ... \\
-        --out bcast2.model ...
-
-The file is part of the algorithm's identity (@algo smp inner=<hash>, the content kept in the
-model); adding it again with another file replaces its curves.
-
-Model files of earlier formats convert once (tools/convert_v6.py for collmodel/6,
-tools/convert_legacy.py for the JSON collmodel/3, /4 and /5); this tool reads only collmodel/7.
-
-Device buffers (--mem device; mpisrv built with make GPU=..., one GPU per
-rank, launched with MEM=device through launch/config.sh) make a model of
-their own: its file records "mem": "device", and bin/colltree merges it with
-the host model into one tuning file. The memory kind decides the gpu and
-gpu_coll restrictions (on device buffers gpu holds, on host buffers neither
-does) instead of the precheck:
-
-    bin/collmodel --mem device --algs all --catalog ... --out bcast_gpu.model \\
-        --site aurora --nodes 8 --ppn 12 --log bcast_gpu.log
-
-Growth anchors (--growth-anchors): after the sampling, a fixed set of points
-for fits of how each algorithm's time grows with N and ppn, known before the
-run and independent of every measurement: N in powers of two up to the
-allocation, at a few fixed ppn (1, the largest power of two <= sqrt(ppn_max),
-ppn_max; N = 1 too at each ppn above 1), at a latency band (1, 4, 16 KB) and
-a bandwidth band (a quarter and a sixteenth of the largest size), every modeled
-algorithm whose restrictions hold and whose precheck passed, contender or not.
---growth-n, --growth-ppn and --growth-sizes replace the defaults. The records
-carry "growth": true, and the fit skips them: the sampling, the curves and
-the tree are the same with or without them. Each point is one request,
-smallest size first, and a guard (GrowthGuard) leaves out a point whose
-request is predicted to take longer than --growth-max-s (default: half of
---timeout), from the model's records at the point, else the growth of the
-same algorithm, ppn and size at fewer nodes, else its curves; and every point
-at least as large (N, ppn, m) as one left out or timed out. A request
-without a reply in --timeout is recorded as a timeout, not retried, journaled
-(a --resume does not send it again), and kept in the run record, so that
-later runs on the model skip it unless their --timeout is longer. The run
-record lists both ("guarded", "timeouts"). With --model alone it tops up a
-model's anchors (points it has are not remeasured):
-
-    bin/collmodel --model bcast.model --growth-anchors --out bcast2.model --site aurora --nodes 32 --ppn 96
-
-A parameterized algorithm measured at its tuned parameters (--param-map, from bin/algoparam):
-each of its requests sets the algorithm's parameter CVARs to theta*(comm_size, msg_size) of the
-map, each measurement records the parameters it ran with, and the map goes into the algorithm's
-entry of the model, where colltree takes each leaf's parameters from. A model with a map keeps it:
-adding to it measures at the same map, and a different map is refused.
-
-    bin/collmodel --colls bcast,allreduce --algs all --catalog ... --param-map cg.model --out m.model ...
-
-Replay on recorded data in replay/data (replay/README.md), for development:
-
-    bin/collmodel --algs binomial,tree --out m.model --replay [--seed 0]
-
-The starting state is blank: the allocation (nodes, ranks per node) and the
-largest size come from the server's info reply. Allowed layouts are N and
-ppn in {1, 2, 3, 4, 6, 8, 12, 16, 24, ...} up to the allocation, plus the
-allocation's own N and ppn; sizes are 4 per octave from 1 B to max_m. The
-builder samples until its estimate meets the target, every layout is
-measured, or the --budget-h is spent, then writes the model file.
-
-Interruptions:
-- --log FILE keeps a journal: one JSON line per measurement, flushed after
-  each batch, and one per job. With --resume, a new job reads it back: the
-  builder makes the same decisions from the same values (seeded), requests
-  already answered come from the journal, and measuring continues where the
-  earlier job stopped; its time counts against the budget. A resume may
-  leave algorithms out (a longer --exclude-algs, a shorter explicit --algs):
-  the dropped algorithms' replies are ignored, every other request the
-  journal answers is taken from it in any order, and an earlier job counts
-  against the budget only for the replies taken. A kill loses at
-  most the batch in flight. When adding to a model, --out must not be the
-  --model file (a resumed run needs the model it started from).
-- The unit is appended to --out when its run ends (also at the deadline or on
-  SIGTERM, from the finished layouts); a job killed before that leaves the
-  journal, from which --resume continues.
-- --deadline SEC: do not start a layout that might not finish SEC seconds
-  after the start (estimated from the slowest layout so far).
-- SIGTERM (a batch system's walltime warning): stop measuring and write the
-  model from the finished layouts.
-"""
 import argparse
 import os
 import sys
@@ -154,7 +14,7 @@ from csel_tuner.variant import tag_str  # noqa: E402
 
 
 def parse_args(argv):
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(description="Build models T(N, ppn, m) of a collective's algorithms (docs/usage.md, section 6).")
     ap.add_argument("--colls", "--coll", metavar="COLL[:VARIANT],...", help="the units to measure, one after "
                     "another: COLL alone (not in place, --counts), COLL:all (every in-place setting the "
                     "collective takes), or COLL:K=V+K=V with inplace=0|1 and counts=uniform|linear|onebig; "
@@ -325,8 +185,6 @@ def parse_args(argv):
 
 
 def merge(a):
-    """--merge: the units of several model files into one self-contained file (their includes and
-    repeated blocks merged); a unit in two files must be the same."""
     out, seen = [], {}
     for path in a.merge:
         for u in load_model(path, "--merge"):

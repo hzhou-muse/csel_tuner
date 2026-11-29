@@ -1,7 +1,3 @@
-"""bin/colltree over a collection: several collectives' units into one tuning
-file, --colls and --with, the staleness check of inner calls into another
-collective (nb's ibcast tree), and several variant units of one collective
-(in-place and not) in one file."""
 import io
 import json
 import os
@@ -47,7 +43,6 @@ def model(coll, curves, inner=None, conditions=(), masks=None, tags=None):
 
 
 def bcast():
-    """nb fastest everywhere, measured under OLD_INNER."""
     m = model("bcast", {"binomial": (10.0, 1e3), "nb": (1.0, 1e5)}, {"nb": ["ibcast-intra@comm"]})
     nb = m.current("nb")                # measured under OLD_INNER
     del m.models[nb.key()]
@@ -57,7 +52,6 @@ def bcast():
 
 
 def ibcast():
-    """sched_fast beats sched_slow by 4x: the output's ibcast tree differs from nb's file."""
     return model("ibcast", {"sched_slow": (4.0, 1e3), "sched_fast": (1.0, 4e3)})
 
 
@@ -108,8 +102,6 @@ def test_collection_errors():
 
 
 def alltoall(inplace, curves, masks=None, counts=None):
-    """A variant unit of alltoall: conditions inplace (bit 0) and pof2 (bit 1); the precheck found
-    inplace only where an algorithm restricts on it, so the masks start without it."""
     tags = default_tags("alltoall", inplace=inplace)
     if counts:
         tags["counts"] = counts
@@ -117,9 +109,6 @@ def alltoall(inplace, curves, masks=None, counts=None):
 
 
 def test_variants():
-    """In-place and not in one file: subtree 0 from the not-in-place unit, 0x1 from the in-place one,
-    each chosen by its own curves (brucks wins not in place, pairwise in place), and the dispatch on
-    the inplace bit; the in-place set is built even with no in-place-restricted algorithm."""
     def point(inplace):
         return {"p": 4, "m": 1024, "N": 2, "ppn": 2, "pof2": 1.0, "cond": {"inplace": inplace, "pof2": False}}
     with tempfile.TemporaryDirectory() as tmp:
@@ -162,9 +151,6 @@ def test_variants():
 
 
 def test_reduction_variants():
-    """allreduce measures builtin commutative ops only: no variant has base 0, so the not-in-place one
-    (the fewest input conditions) also builds subtree 0 from its unrestricted algorithms, the
-    run-time fallback of user ops: correct for any op, scored on MPI_SUM."""
     bits = ["inplace", "commutative", "builtin_op"]
 
     def unit(inplace, curves, masks=None):
@@ -194,8 +180,6 @@ def test_reduction_variants():
 
 
 def test_size_condition():
-    """Size splits read msg_size (avg_msg_size with --size-condition); gatherv, without a message
-    size the same on every rank, never splits on size even where the winner changes with it."""
     with tempfile.TemporaryDirectory() as tmp:
         f, t = os.path.join(tmp, "m.json"), os.path.join(tmp, "t.json")
         # linear wins small messages, binomial large ones
@@ -212,8 +196,6 @@ def test_size_condition():
 
 
 def test_splice_into_main_file():
-    """colltree --into: only the built collective's intra subtrees change; the rest stays byte
-    for byte; old subtrees of that collective that the run lacks go; a second splice is a no-op."""
     import importlib.machinery
     import importlib.util
     path = os.path.join(REPO, "bin", "colltree")
@@ -243,8 +225,6 @@ def test_splice_into_main_file():
 
 
 def test_rooted_inplace_refused():
-    """colltree refuses an in-place unit of a rooted collective (a model measured before they lost
-    their in-place variant): MPI_IN_PLACE at the root only would make the dispatch differ by rank."""
     import subprocess
     m = variant("gather", [(2, 1)], {"N": [1, 2], "ppn": [1, 1], "m": [1, 2]}, ["inplace"],
                 tags={"coll": "gather", "inplace": 1, "datatype": "byte", "launch": "host"})

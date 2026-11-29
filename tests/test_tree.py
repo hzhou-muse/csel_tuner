@@ -1,4 +1,3 @@
-"""csel_tuner.tree: regret trees and their CSEL JSON."""
 import os
 import sys
 
@@ -9,8 +8,6 @@ from csel_tuner.tree import cond_depth, fit_tree, json_tree, prune_to, regret_st
 
 
 def joint_case(n=2000):
-    """Two algorithms; which is faster depends on m and p jointly, so no
-    single split lowers the regret much on its own."""
     rng = np.random.RandomState(0)
     X = {"p": rng.randint(1, 100, n).astype(float), "m": rng.randint(1, 20, n).astype(float),
          "pof2": np.zeros(n)}
@@ -29,7 +26,6 @@ def test_joint_structure_gives_zero_regret():
 
 
 def check_csel(obj, depth=1):
-    """Every object but an algorithm leaf ends with "any"; values are objects."""
     assert depth <= 64
     keys = list(obj)
     if len(keys) == 1 and keys[0].startswith("algorithm="):
@@ -56,15 +52,12 @@ if __name__ == "__main__":
 
 
 def nesting(o):
-    """Condition levels of a JSON subtree as json_tree writes it."""
     if not isinstance(o, dict) or any(k.startswith("algorithm=") for k in o):
         return 0
     return 1 + max(nesting(v) for v in o.values())
 
 
 def test_depth_limit():
-    """max_depth bounds the JSON's condition levels; cond_depth agrees with the written JSON;
-    the regret does not get worse with more depth."""
     rng = np.random.RandomState(1)
     n = 3000
     X = {"p": rng.randint(1, 64, n).astype(float), "m": rng.randint(1, 40, n).astype(float),

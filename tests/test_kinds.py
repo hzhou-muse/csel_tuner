@@ -1,6 +1,3 @@
-"""csel_tuner.kinds: the kinds of the catalog's restrictions, the variants of a
-collective and their requests; and collmodel's check that a compositional
-algorithm's inner calls have trees in the --inner-selection file."""
 import argparse
 import json
 import os

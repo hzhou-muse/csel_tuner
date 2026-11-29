@@ -1,24 +1,4 @@
 #!/usr/bin/env python3
-"""Convert model files of earlier formats into one collmodel/6 file (the only format the library
-and the tools read).
-
-    tools/convert_legacy.py OLD... --out NEW.model [--inner-selection F1.json]
-
-OLD is one of:
-    a collmodel/5 JSON file             its units
-    a collmodel/4 JSON file             one unit; its tags from its op and mem, and inplace and
-                                        counts from its last job that records them
-    MODEL3[:JOURNAL]                    a collmodel/3 file (stage 1, then stage 2) with the journal
-                                        of its run; a stage-2 file needs --inner-selection (the
-                                        stage-1 tuning file it ran with); consecutive /3 files
-                                        build one unit
-    a collmodel/6 file                  its units (includes flattened), e.g. to combine them
-
-The units of all inputs go into NEW; a unit in two inputs must be the same in both. A unit of fit
-version 1 (no penalty a(m) stored) stays version 1, so the tools refit it on load exactly as they
-did reading the JSON file; any later save stores the penalty. docs/model_file.md, "Converting
-older files".
-"""
 import argparse
 import json
 import os
@@ -40,8 +20,6 @@ FORMAT_V3 = "collmodel/3"       # JSON: stage files of collmodel 0.2, with their
 
 
 def v4_tags(d):
-    """A collmodel/4 file's tags: its op and mem, and inplace/counts from its last job that has them
-    (collmodel --inplace and --counts came shortly before collmodel/5)."""
     job = next((j for j in reversed(d["data"]["jobs"]) if "inplace" in j or "counts" in j), {})
     return default_tags(d["op"], d.get("mem", "host"), bool(job.get("inplace")), job.get("counts") or "uniform")
 
@@ -53,14 +31,11 @@ def alg_cvar(op):
 
 
 def req_alg(req, op):
-    """The algorithm a journaled request forces (bin/collmodel's req_alg)."""
     alg = req.get("alg") or req.get("cvar." + alg_cvar(op), "auto")
     return "buffer_swap" if alg == "auto" and "cvar." + alg_cvar(op) in req else alg
 
 
 def import_v3(model, path, d, log, inner_selection):
-    """Add a collmodel/3 stage file and its journal to model (None: a stage-1 file starts one);
-    returns the model."""
     op = d["what"].split("-")[0]
     stage2 = d.get("stage") == 2
     if model is None:
@@ -152,7 +127,6 @@ def import_v3(model, path, d, log, inner_selection):
 # ---- main ------------------------------------------------------------------------
 
 def file_format(path):
-    """The model file format of path (model_file.format_of)."""
     try:
         return model_file.format_of(path)
     except OSError as e:
@@ -160,7 +134,6 @@ def file_format(path):
 
 
 def convert(inputs, inner_selection=None):
-    """[(source, variant)] of the inputs, in order."""
     out, v3, v3_path = [], None, None
 
     def end_v3():
@@ -196,7 +169,7 @@ def convert(inputs, inner_selection=None):
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(description='Convert JSON model files (collmodel/5, /4, /3) to collmodel/7 (docs/model_file.md).')
     ap.add_argument("inputs", nargs="+", metavar="OLD", help="model files (MODEL3[:JOURNAL] for collmodel/3)")
     ap.add_argument("--out", required=True, help="the collmodel/7 file to write (*.model)")
     ap.add_argument("--inner-selection", metavar="F1.json",

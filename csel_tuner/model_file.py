@@ -1,22 +1,3 @@
-"""Model files: how variants are stored, and the only IO of the model layer (nothing of a file is
-kept in memory between a load and a save).
-
-    vs = load("m.model")                   # [coll_variant]: the included files' first, then the
-                                           # file's own blocks; a later block merges onto an earlier one
-    v = one(vs, {"coll": "bcast"})         # (variant.py) the variant a selection names
-    save("m.model", vs, includes)          # a whole file
-    append("m.model", v)                   # one more block at its end
-
-Two headers, one syntax (docs/model_file.md): collmodel/7, a selection model file (select_variant,
-its algorithm keys with theta, param map or inner selection), and collparam/1, a parameter model
-file (param_variant: the measurements carry their parameters, the fit is a param map).
-    - load: includes depth-first, relative to the including file, sha256 checked; blocks of one
-      variant (tag_key) merge in file order (coll_variant.merge: later measurements replace earlier
-      ones at their key, curves refit); a last block without @end (a write cut short) is left out
-    - read: one file's own blocks and include lines, nothing resolved or merged
-    - text: dumps() and loads(); trees (tuning files of inner selections and auto algorithms) are
-      stored once per file in verbatim blocks, named by their hash
-"""
 import datetime
 import gzip
 import hashlib
@@ -44,9 +25,6 @@ class ParseError(ValueError):
 
 
 def load(path, report=None, _stack=()):
-    """The variants of a model file with those of the files it includes (ValueError: not a model
-    file of this format, an include missing, changed (sha256) or in a cycle, two blocks of a
-    variant that cannot merge). report: a list that gets a line per merged block and per warning."""
     real = os.path.realpath(path)
     if real in _stack:
         raise ValueError("%s: include cycle: %s" % (path, " -> ".join(_stack[_stack.index(real):] + (real,))))
@@ -71,7 +49,6 @@ def load(path, report=None, _stack=()):
 
 
 def merge_into(out, blocks, report=None):
-    """Each block onto the variant of out with its key (coll_variant.merge), else appended."""
     at = {v.key(): v for v in out}
     for b in blocks:
         v = at.get(b.key())
@@ -95,8 +72,6 @@ def merge_into(out, blocks, report=None):
 
 
 def read(path):
-    """(include lines [{"path", "sha256"}], the file's own blocks as variants, notes) of one file,
-    nothing resolved or merged; ValueError for another format."""
     fmt = format_of(path)
     if fmt not in CLASSES:
         raise ValueError("%s: %s; the tools read %s and %s: convert it once (tools/convert_v6.py for "
@@ -109,8 +84,6 @@ def read(path):
 
 
 def save(path, variants, includes=()):
-    """Write a whole file (atomically): its include lines and the variants, one block each. Selection
-    and parameter variants do not mix in one file."""
     text = dumps(variants, includes, header=_header(variants))
     tmp = path + ".tmp"
     with open(tmp, "w") as f:
@@ -119,8 +92,6 @@ def save(path, variants, includes=()):
 
 
 def append(path, v):
-    """One more block at the end of a file (created with v's header if it does not exist); trees
-    the file lacks are written before it."""
     if not os.path.exists(path) or os.path.getsize(path) == 0:
         return save(path, [v])
     fmt = format_of(path)
@@ -134,22 +105,17 @@ def append(path, v):
 
 
 def includes_for(targets, at):
-    """Include lines for the model files targets in a file to be written at path at: each path
-    relative to at, with its sha256."""
     base = os.path.dirname(os.path.abspath(at))
     return [{"path": os.path.relpath(os.path.abspath(t), base), "sha256": sha256_of(t)} for t in targets]
 
 
 def rebase(includes, src, dst):
-    """Include lines of the file src as a file at dst writes them (relative paths name the same files)."""
     old, new = (os.path.dirname(os.path.abspath(x)) for x in (src, dst))
     return [dict(i, path=i["path"] if os.path.isabs(i["path"]) else os.path.relpath(os.path.join(old, i["path"]), new))
             for i in includes]
 
 
 def format_of(path):
-    """The format of the file at path: its header (collmodel/7, collparam/1, collmodel/6), the
-    "format" of a JSON file, or None; OSError if it cannot be read."""
     with open(path, "rb") as f:
         head = f.read(64)
     if head[:2] == b"\x1f\x8b":
@@ -202,7 +168,6 @@ def dumps(variants, includes=(), header=SELECT, created=None):
 
 
 def _trees(variants):
-    """{hash: text} of the trees the variants' algorithms name."""
     out = {}
     for v in variants:
         for x in v.models.values():
@@ -262,7 +227,6 @@ def _algo_header(x, param):
 
 
 def _algo_lines(x, param):
-    """The identity lines: info, and the param map a selection file's map= names."""
     a, out = x.algo, []
     info = {"restrictions": a.restrictions}
     if a.entry is not None:
@@ -275,7 +239,6 @@ def _algo_lines(x, param):
 
 
 def _fit_lines(x, grid, param):
-    """The @fit lines (algo_fit or, in a parameter file, the param map)."""
     out = []
     if param:
         if isinstance(x.fit, param_map):
@@ -294,7 +257,6 @@ def _fit_lines(x, grid, param):
 
 
 def _data_lines(x, param):
-    """The @data lines (algo_data): params, meas, precheck."""
     out = []
     names = sorted({k for r in x.data.meas for k in (r.get("params") or {})}) if param else []
     if names:
@@ -328,12 +290,10 @@ def _js(v):
 
 
 def _num(x):
-    """A number as the JSON writer gives it, so a round trip keeps ints and floats apart."""
     return json.dumps(x)
 
 
 def _value(x):
-    """A parameter value: a number or a bare word (JSON for anything else)."""
     if isinstance(x, (int, float)) and not isinstance(x, bool):
         return json.dumps(x)
     return _tag_value(x)
@@ -375,7 +335,6 @@ def _bare_json(s):
 
 
 def _tag_value(v):
-    """A string as a bare word where it reads back as that string, else JSON."""
     if isinstance(v, str) and _BARE.match(v) and _bare_json(v) is None and v != "null":
         return v
     return _js(v)
@@ -385,8 +344,6 @@ def _tag_value(v):
 
 
 def loads(text, path="<model>"):
-    """(include lines, blocks as variants, notes) of a file's text. A last block without @end is
-    left out, with a note."""
     lines = text.split("\n")
     if lines and lines[-1] == "":
         lines.pop()
@@ -590,7 +547,6 @@ def _algo_line(a, key, rest, f, fail):
 
 
 def _finish_algo(v, a, grid, trees, fail):
-    """The model (algo_model, algo_param_model) of an @algo section, from its header (the coll_algo key) and lines."""
     words = a["head"].split()
     if not words:
         fail("@algo without a name")
@@ -660,8 +616,6 @@ def _finish_algo(v, a, grid, trees, fail):
 
 
 def _keyvals(text, fail):
-    """'a=b c={"x":1}' -> {"a": "b", "c": {"x": 1}}: a value starting with {, [ or " is JSON,
-    else a bare word (a number, true, false and null read as JSON)."""
     out, s, dec = {}, text.strip(), json.JSONDecoder()
     while s:
         k, eq, s = s.partition("=")
@@ -689,7 +643,6 @@ def _parse_lay(s):
 
 
 def _number(s):
-    """A number as the writer gives it (json.dumps): an int unless it has a point or an exponent."""
     return float(s) if "." in s or "e" in s or "E" in s else int(s)
 
 

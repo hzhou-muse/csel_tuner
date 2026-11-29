@@ -1,26 +1,3 @@
-"""The circ_graph param rule: chunk_size and q_len of MPICH's circ_graph collectives.
-
-The four circ_graph collectives plus allreduce share one schedule: n blocks of chunk_size bytes in
-n - 1 + q rounds, q = ceil(log2 p). bcast, ibcast and allgather are bcast-like, reduce and allreduce
-reduce-like:
-
-    chunk_size = 0 (one block)                    if P2 and p <= 2 (bcast-like: one round)
-               = max(F, pow2(m / D))              if m <= M0
-               = clamp(pow2(sqrt(A m)), Fb, C)    otherwise
-    q_len      = Qb if m >= Mq else Q
-
-pow2 rounds to the nearest power of two in log2, halves up. A chunk >= m and chunk 0 are the same
-schedule (one block). MPICH clamps a chunk to the pool cell (MPIR_CVAR_CIRC_GRAPH_CHUNK_SIZE) when it
-packs (device buffers, noncontiguous types), so there C above the cell acts as the cell.
-
-Calibration (calibrate, fit): rows of chunk sizes at q_len Q on a few layouts, a grid search of F,
-A, Fb and C over powers of two for the least p98 regret of the rows (then the mean log regret),
-then a q_len sweep at the fitted chunk at m >= Mq for Qb. See docs/design.md, section 14.
-
-The interface of a rule module (csel_tuner/algo_params.py loads it as param_<rule>): VERSION, PARAMS,
-CVAR_PARAMS, DEFAULTS, consts_for, theta, describe, check; for bin/algoparam FAMILY, add_args,
-calibrate and fit.
-"""
 import math
 import sys
 
@@ -47,14 +24,12 @@ DEFAULT_CHUNK = 128 * K         # MPICH's default, the baseline of the fit repor
 
 
 def consts_for(op, **consts):
-    """The default constants of op's family, with consts over them."""
     if op not in FAMILY:
         raise ValueError("%s: no circ_graph rule for this collective (%s)" % (op, ", ".join(FAMILY)))
     return dict(DEFAULTS, P2=int(FAMILY[op] == "bcast"), **consts)
 
 
 def chunk(c, p, m):
-    """The rule's chunk_size (vectorized over p, m)."""
     p, m = np.asarray(p, float), np.asarray(m, float)
     small = np.maximum(float(c["F"]), pow2(m / c["D"]))
     large = np.clip(pow2(np.sqrt(float(c["A"]) * m)), float(c["Fb"]), float(c["C"]))
@@ -69,7 +44,6 @@ def qlen(c, m):
 
 
 def theta(c, p, m):
-    """{param: int array} over the points (p, m)."""
     return {"chunk_size": chunk(c, p, m).astype(np.int64),
             "q_len": np.broadcast_to(qlen(c, m), np.shape(m)).astype(np.int64)}
 
@@ -82,8 +56,6 @@ def describe(c):
 
 
 def check(c, cvar_values, device):
-    """A warning about the server's settings, or None: on device buffers MPICH clamps a packed chunk
-    to the pool cell, so a map whose cap is above the cell measures the cell instead."""
     cell = (cvar_values or {}).get("MPIR_CVAR_CIRC_GRAPH_CHUNK_SIZE")
     if device and cell and c["C"] > cell:
         return (f"the map's chunk cap C = {size_str(c['C'])} is above the pool cell "
@@ -95,7 +67,6 @@ def check(c, cvar_values, device):
 # ---- calibration ------------------------------------------------------------------------------
 
 def add_args(g):
-    """bin/algoparam's options of this rule."""
     g.add_argument("--rows", help="the chunk rows: LAYOUT:SIZES;... (default "
                    "1xP:16K,64K,4M,64M;2x1:16K,64K,4M,64M;NxP:256K,512K,1M; N, P: the allocation)")
     g.add_argument("--qlen", default="2,4,8,16,32", help="q_len values to sweep at the rule's chunk ('' for none)")
@@ -104,7 +75,6 @@ def add_args(g):
 
 
 def parse_rows(text, nodes, ppn):
-    """"1xP:16K,64K;NxP:1M" -> [((n, q), [sizes])]; N and P stand for the allocation."""
     out = []
     for part in filter(None, (x.strip() for x in text.split(";"))):
         lay, _, sizes = part.partition(":")
@@ -125,8 +95,6 @@ def default_rows(nodes, ppn):
 
 
 def chunk_row(m, lo_small=1 * K, lo_large=4 * K, small=64 * K):
-    """The chunks of a calibration row at message size m: every power of two from max(lo_small,
-    m/16) (m <= small) or lo_large (larger m) up to m (one block)."""
     lo = max(lo_small, m // 16) if m <= small else lo_large
     out, c = [], 1
     while c <= m:
@@ -139,10 +107,6 @@ def chunk_row(m, lo_small=1 * K, lo_large=4 * K, small=64 * K):
 
 
 def calibrate(ctx, op, fixed, args):
-    """Measure the calibration through ctx: ctx.nodes, ctx.ppn, ctx.device, ctx.cvar_values, and
-    ctx.run(layout, m, [theta, ...]) (False if the point does not fit the allocation), whose
-    measurements ctx.measurements collects. The rows first, then the q_len sweep at the chunk of a
-    fit of the rows. Returns the settings to record in the job."""
     c0 = consts_for(op, **fixed)
     cell = (ctx.cvar_values or {}).get("MPIR_CVAR_CIRC_GRAPH_CHUNK_SIZE")
     if cell:
@@ -168,8 +132,6 @@ def calibrate(ctx, op, fixed, args):
 
 
 def cells_of(measurements, Q):
-    """Calibration cells from measurements: the chunk rows ({chunk: median time} at q_len Q, cells of
-    at least two chunks) and the q_len cells ({q_len: time} at one chunk, at least two values)."""
     rows, qs = {}, {}
     for r in measurements:
         th = r.get("params") or {}
@@ -188,12 +150,9 @@ def cells_of(measurements, Q):
 
 
 class Cells:
-    """Calibration cells as arrays: one cell per (layout, m), its times per measured chunk."""
-
     J = 41
 
     def __init__(self, cells):
-        """cells: [{"N", "ppn", "m", "t": {chunk: time}}] (chunk 0 or >= m: one block)."""
         self.cells = [c for c in cells if c["t"]]
         self.p = np.array([c["N"] * c["ppn"] for c in self.cells], float)
         self.m = np.array([c["m"] for c in self.cells], float)
@@ -220,8 +179,6 @@ class Cells:
         return len(self.cells)
 
     def regret(self, chunks):
-        """Regret per cell of a chunk per cell: the time at the measured chunk nearest in log2
-        (after clamping to m; 0 is one block) over the cell's best."""
         c = np.asarray(chunks, float)
         whole = (c <= 0) | (c >= self.m)
         j = np.clip(np.round(np.log2(np.maximum(c, 1.0))).astype(int), 0, self.J - 1)
@@ -229,9 +186,6 @@ class Cells:
 
 
 def fit_chunk(cells, op, fixed=None, pct=98):
-    """(constants, report) of the chunk rule fitted to calibration cells by grid search: the
-    fitted constants (those not in `fixed`) over their power-of-two grid, minimizing the pct
-    percentile of regret, then the mean log regret. fixed: {constant: value}."""
     fixed = dict(fixed or {})
     base = consts_for(op, **fixed)
     t = cells if isinstance(cells, Cells) else Cells(cells)
@@ -259,9 +213,6 @@ def fit_chunk(cells, op, fixed=None, pct=98):
 
 
 def fit_qlen(qcells, consts, tol=0.03):
-    """The large-message q_len Qb from a q_len sweep at m >= Mq: the value with the least geomean
-    regret; the small-message Q is kept unless Qb gains less than tol over it (then Qb = Q).
-    qcells: [{"N", "ppn", "m", "t": {q_len: time}}]. Returns (Qb, report)."""
     cs = [c for c in qcells if c["m"] >= consts["Mq"] and c["t"]]
     if not cs:
         return consts["Qb"], {"cells": 0, "note": "no q_len sweep at m >= Mq: Qb kept"}
@@ -277,7 +228,6 @@ def fit_qlen(qcells, consts, tol=0.03):
 
 
 def fit(op, measurements, fixed, args):
-    """(constants, fit report, report lines) from the calibration's measurements."""
     pct = getattr(args, "pct", 98)
     base = consts_for(op, **fixed)
     cells, qcells = cells_of(measurements, base["Q"])
