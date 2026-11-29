@@ -69,7 +69,7 @@ def test_v5_same_tree():
         out_old = tree_via_legacy([old, "--out", t_old, "--node-aware"])
         convert(old, "--out", new)
         text = open(new).read()
-        assert all("\n    penalty intra " in x for x in text.split("@unit")[1:])     # version 1: fitted, stored
+        assert all("\n      penalty intra " in x for x in text.split("@unit")[1:])     # version 1: fitted, stored
         out_new = colltree([new, "--out", t_new, "--node-aware"])
         assert open(t_old, "rb").read() == open(t_new, "rb").read()
         assert out_old.replace(t_old, "T").replace(old, "M") == out_new.replace(t_new, "T").replace(new, "M")

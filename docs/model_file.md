@@ -43,17 +43,20 @@ include base.model sha256=5e8f...          # another model file's variants (belo
   mask 1x2 6144                            # nonzero layout masks
   job 0 {"start":...,"end":...,"hosts":[...],"library":"..."}
   run {"mode":"create","settings":{...},...}
-  @algo binomial
+  @algo binomial                           # the identity (coll_algo), then
     info {"leaf":null,"restrictions":[],"inner":[]}
-    penalty intra 0.0 0.1 ...
-    penalty inter -
-    curve 2x4 2.181421 2.190931 ...
-    meas 2 4 1 4406.8 0 - 269.7395 269.521 272.277
-    pre 1 2 1 0
+    @fit                                   # the fit (algo_fit), and
+      penalty intra 0.0 0.1 ...
+      penalty inter -
+      curve 2x4 2.181421 2.190931 ...
+    @data                                  # the data (algo_data)
+      meas 2 4 1 4406.8 0 - 269.7395 269.521 272.277
+      pre 1 2 1 0
   @algo circ_graph map=circ_graph@9c1e0b7d4a2f6e13
     info {...}
     map {"rule":"circ_graph","version":1,"consts":{...},"hash":"9c1e0b7d4a2f6e13","fit":{...}}
-    ...
+    @fit ...
+    @data ...
   @algo smp inner=3fa2c1d09b7e4a55
     ...
 @end
@@ -75,8 +78,9 @@ include base.model sha256=5e8f...          # another model file's variants (belo
   point or an exponent (`nan` and `inf` are refused).
 - A layout is `NxPPN`: nodes x ranks per node, e.g. `2x4`.
 - A file is a header, its `include` lines, then trees and blocks; a block
-  is an `@unit` line, its unit lines, its `@algo` sections, then `@end`. A
-  gzipped file reads as it is.
+  is an `@unit` line, its unit lines, its `@algo` sections, then `@end`. An
+  `@algo` section is its identity lines, then its `@fit` and `@data`
+  sections. A gzipped file reads as it is.
 
 ### Header, includes, trees
 
@@ -156,13 +160,24 @@ masks, never selected, and has no fit; the file does not list it.
 ### Algorithm lines
 
 An `@algo` line starts an algorithm's section; the lines up to the next
-`@algo` or `@end` belong to it:
+`@algo` or `@end` belong to it. It has three parts, the parts of an
+algo_model (design.md §15): the identity lines (`info`, a selection file's
+`map`) right after `@algo`, then an `@fit` line and the fit's lines (`grid`,
+`penalty`, `curve`; a parameter file's `map`), and an `@data` line and the
+measurements (`params`, `meas`, `pre`). `@fit` and `@data` come in either
+order, each at most once, and either may be missing: an algorithm with
+curves but without data selects as one with both, but cannot be refit,
+extended or merged with new measurements; one with data but no fit has no
+curves (loading does not derive one; an algorithm left out or measured under
+an earlier inner selection keeps its data without a fit on purpose). A line
+outside its part is an error.
 
 | Line | Syntax | Meaning |
 |---|---|---|
 | `@algo` | `@algo KEY` | the algorithm's identity, its coll_algo key (design.md §15): its catalog name (e.g. `binomial`, `nb`, `buffer_swap`, or `auto`: MPICH's selection), then `theta=p:v,...` (the leaf parameters it ran at, values in JSON), `map=RULE@HASH` (measured at a param map), `inner=HASH` (a compositional algorithm: the tree of its inner calls; `inner=auto`: MPICH's built-in selection), `tree=HASH` (auto with a tuning file). An algorithm under another theta, map or inner selection is another algorithm. In a parameter file: the name only |
+| `@fit`, `@data` | `@fit`, `@data` | start the fit's and the data's lines |
 | `info` | `info {json}` | its catalog entry: `leaf` (the CSEL leaf function, or null for `MPIR_<Coll>_intra_<name>`), `restrictions` (condition names), `inner` (the inner calls of a compositional algorithm, `section@comm[k=v]`) |
-| `map` | `map {json}` | the param map (`rule`, its `version`, `consts`, `hash`, the calibration's `fit` report, not part of the hash): of `map=` in a selection file, the fit in a parameter file. A map of another rule version than the code's is refused (a parameter file keeps it for `algoparam --refit`) |
+| `map` | `map {json}` | the param map (`rule`, its `version`, `consts`, `hash`, the calibration's `fit` report, not part of the hash): of `map=` in a selection file (an identity line), the fit in a parameter file (under `@fit`). A map of another rule version than the code's is refused (a parameter file keeps it for `algoparam --refit`) |
 | `params` | `params NAME ...` | a parameter file: the parameters each `meas` line carries, in its columns |
 | `grid` | `grid m ...` | its fit's grid, where it differs from the unit's |
 | `penalty` | `penalty intra\|inter A ...` or `penalty intra\|inter -` | the non-power-of-two penalty a(m) of its layout model, one value per grid size, for single-node (`intra`) or multi-node (`inter`) layouts; `-`: nothing fitted for that class (below) |
