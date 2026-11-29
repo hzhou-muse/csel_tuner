@@ -197,7 +197,7 @@ The columns of `meas`:
 |---|---|
 | `N`, `PPN` | the layout: nodes, ranks per node |
 | `M` | the message size in bytes (one rank's block for the collectives with a block per rank) |
-| `WALL` | the request's full server-side cost in µs: untimed first call, calibration, warm-up and every timed batch (a replay bills it; a live run bills elapsed time) |
+| `WALL` | the request's full server-side cost in µs: untimed first call, calibration, warm-up and every timed batch (a synthetic run bills it; a live run bills elapsed time) |
 | `JOB` | the index of the `job` line that measured it |
 | `FLAGS` | `-`, or in this order: `a` a drift anchor (an earlier point measured again), `g` a growth anchor (a fixed point for growth fits). The fit skips `a` and `g` points |
 | `P ...` | a parameter file: the value of each parameter of the `params` line |
@@ -206,10 +206,11 @@ The columns of `meas`:
 ### The JSON of `job` and `run`
 
 A `job` holds the facts of one execution: `start`, `end` (Unix seconds),
-`mode` (`live` or `replay`), `tool`, `hosts`, `library`
+`mode` (`live` or `synthetic`; `replay` in older files), `tool`, `hosts`, `library`
 (MPI_Get_library_version), `launch` (`cmd`, `env`), `topology_warnings`,
 `inner_selection` (hash of the tuning file loaded for inner calls),
-`salvage`, `replay`.
+`salvage`, `synthetic` (its seed and `--synthetic-cost` models; `replay` in older
+files).
 
 A `run` is one collmodel run on the variant (`unit_record`): `mode`
 (`create`, `add`, `import`), `settings` (what shaped its requests: `op`,
@@ -235,7 +236,7 @@ each non-constant parameter takes `MPIR_CVAR_<COLL>_<cvar_param>`, as
 MPICH's `maint/gen_coll.py` maps them. They are its `theta`; colltree
 writes them into the leaves, so a tuning file runs an algorithm the way it
 was measured, also under `--env` overrides. A boolean comes out as 0 or 1
-(MPI_T reports it as an int). An algorithm without a theta (replay) gets
+(MPI_T reports it as an int). An algorithm without a theta (a synthetic run) gets
 colltree's frozen table of the 2026-10 defaults; one measured at a param
 map gets each leaf's parameters from the map (design.md §14).
 

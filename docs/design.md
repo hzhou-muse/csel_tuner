@@ -23,8 +23,6 @@ grid of layouts and sizes by the geometric mean, the p95 and the maximum.
 The tool decides what to measure, how much, and when to stop, trading
 measurement cost (node-hours) against regret.
 
-§9 describes how the builders are evaluated.
-
 ## 2. Architecture
 
 ```
@@ -191,14 +189,14 @@ together; with stdio buffering a batch of requests hung the server.
   hundred ms, mid-size messages were measured slow, while small and very
   large ones were not.
 - **Cost.** Node-hours = elapsed time x nodes of the allocation, including
-  launch, driver overhead and fitting (on replay: the recorded wall time).
+  launch, driver overhead and fitting (synthetic runs, §9: the replies' wall time).
 - **Journal and resume.** Every reply is journaled (flushed per batch). The
   builders are deterministic given the measured values and their seed, so a
   new job replays the journal as a cache keyed by request (repeats in
   order) and continues live at the first miss; a line cut by a kill is
-  dropped. Replay measurements are drawn from (seed, request, occurrence),
-  not from call order, so a cut-and-resumed replay equals an uninterrupted
-  one exactly (`tests/test_resume.py`).
+  dropped. Synthetic replies (§9) are drawn from (seed, request,
+  occurrence), not from call order, so a cut-and-resumed synthetic run
+  equals an uninterrupted one exactly (`tests/test_resume.py`).
 - **Resume with fewer algorithms.** An algorithm found broken mid-run (it
   hangs, or MPICH rejects it) can be left out on resume: a longer
   `--exclude-algs` or a shorter explicit `--algs`. With fewer algorithms the
@@ -256,8 +254,7 @@ improving, or at the budget.
 The median estimate is the reliable one; the large errors tend to sit at
 a few layouts that a few random draws can miss, so the p90 estimate is
 noisy. How accurate the model can get is bounded by the layout model
-itself, which replay measures by leaving one layout out with all others
-known.
+itself.
 
 ## 6. Builder v2: all algorithms, for selection (`csel_tuner/multi.py`)
 
@@ -332,28 +329,33 @@ collmodel/3 to /5 with `tools/convert_legacy.py`): see
 ...), loaded with `MPIR_CVAR_COLL_SELECTION_JSON_FILE`; each replaces MPICH's
 built-in subtree of that name.
 
-## 9. Evaluation by replay
+## 9. Synthetic runs (`csel_tuner/synthetic.py`)
 
-Replay (`replay/`) runs a builder against a recorded dense grid of one
-collective (every algorithm at every layout and size, from the batch-mode
-tools) instead of a cluster: a request returns a recorded value with a
-little noise and costs its recorded wall time times the allocation's
-nodes. Several seeds give the spread. The builders are scored against the
-whole recording:
+`collmodel --synthetic` puts `synthetic_server` in place of the server
+(`run_unit.synthetic()`), so that the tool's logic is tested without a
+cluster (usage.md §8). It answers the same requests (`send`, `probe`) and
+bills each reply's wall time times the allocation's nodes; the rest of
+collmodel cannot tell it from a server.
 
-- v1: |T_pred / T - 1| at the layouts it did not measure (the real test)
-  and at those it did (the m axis alone), against node-hours.
-- v2 and v3: the regret of their selection at every recorded point
-  (geomean, p95, max, total time / the oracle's), split into measured and
-  unmeasured layouts, against node-hours; and the builder's own regret
-  estimate against the true regret.
-- References: MPICH's own selection (if recorded as `auto`), the best
-  single algorithm, the best selection keyed on (comm_size, message size)
-  and on (N, ppn, message size) with full knowledge, fixed sampling grids,
-  and one v1 model per algorithm.
-
-No recorded data is shipped; `replay/README.md` shows how to record and
-convert it.
+- **Cost models.** A pool of generic curves in the layout (N, ppn) and the
+  size m, chosen so that they cross: `binomial` (latency and bandwidth
+  terms both log p), `scatter_doubling` (log p latency, a constant
+  bandwidth term), `scatter_ring` (latency linear in p) and `pipelined`
+  (log p + k - 1 steps of m / k). Latency and bandwidth have an intra-node
+  part per log2 ppn and a costlier inter-node part per log2 N.
+- **Per algorithm.** An algorithm draws its cost model, its constants and
+  its noise level (lognormal, 0.5–3 %) from (seed, launch kind, op, name):
+  it keeps its curve whichever algorithms a run lists, so models grown over
+  several runs stay consistent. `--synthetic-cost` fixes the cost model.
+- **Parameters.** Each numeric `cvar.*` of a request (a param map's
+  values) draws an optimum θ* per algorithm and multiplies the time by
+  1 + c (log2(θ+1) − log2(θ*+1))², so a calibration has an optimum to
+  find.
+- **Restrictions.** With a catalog, the precheck fails where a `pof2`,
+  `hierarchical` or `MPIDI_CH4_release_gather` restriction does not hold.
+- **Replies.** A reply's noise is drawn from (seed, request, occurrence);
+  `truth()` gives the noise-free time, which the tests use for the exact
+  regret of a model.
 
 ## 10. Lessons from measurements
 
@@ -395,8 +397,8 @@ shaped the design:
 Status: implemented (`csel_tuner/coll_algo.py`, `restrict.py`, `kinds.py`,
 `stages.py`, `bin/collmodel --catalog / --plan / --max-stage`, mpisrv
 `probe=1` and error replies) for restricted algorithms and for
-compositional ones within and across collectives, tested on the replay
-(with `--replay-alias`), in local functional runs and, for bcast, live. A
+compositional ones within and across collectives, tested on synthetic
+runs (§9), in local functional runs and, for bcast, live. A
 compositional algorithm is added to the model (§12) in a later stage of
 the same model file.
 
@@ -607,7 +609,7 @@ MPICH's default, per restriction set (e.g. single-node / multi-node).
 Status (2026-11-29): implemented (`csel_tuner/variant.py`, `algo_model.py`, `model_file.py`,
 `run_unit.py`, `campaign.py`; `bin/collmodel --model / --layouts / --colls / --launch /
 --merge`, `bin/colltree`; collmodel/7 text with includes and merging, §12.5; the structure of the
-model, §15) and tested on the replay and in local functional runs, except a `--refit` command and
+model, §15) and tested on synthetic runs and in local functional runs, except a `--refit` command and
 continuing the layout loop when adding (§13).
 
 **Principle.** Two tools around one model file, and the plan of what to
@@ -929,9 +931,7 @@ which collmodel applies to every fit of a unit before writing it:
 PCHIP's own extrapolation is what this avoids: an algorithm measured only
 at small sizes, where it was competitive, has a curve that continues past
 its last point by the slope of its last pieces, which can fall below the
-algorithm that actually wins there. On the replay data, curves fitted per
-layout without a prior make selection regret many times worse, while this
-rule selects as well as the builders' own curves. A model converted from an
+algorithm that actually wins there. A model converted from an
 older format keeps the curves it had until a run writes the unit again.
 
 ## 13. Limitations and next steps
@@ -958,8 +958,7 @@ older format keeps the curves it had until a run writes the unit again.
   `colltree --guard-above` uses the classes to replace linear-growth leaves
   above the sampled comm size. Finer growth (k log_k p, effects that show
   only at large p) needs cost models per algorithm.
-- The v1 p90 error estimate is unreliable (few random checks); v2's regret
-  estimate is reliable on the replay.
+- The v1 p90 error estimate is unreliable (few random checks).
 - **Algorithm parameters** (§14): one rule (circ_graph's chunk_size and
   q_len). A map is part of a measured algorithm's identity (its key, §15);
   MPICH loading a map itself is not there yet.
@@ -1137,7 +1136,7 @@ only the costly penalty a(m) is cached in the file.
 **The run layer.** `coll_campaign` runs one collmodel invocation: its units
 in order, one server per launch kind, the job clock. A `coll_unit` is one
 operation (create, extend, growth anchors) on one variant over one or more
-jobs: its journal, its transport (server or replay), the coll_algo it binds
+jobs: its journal, its transport (server or synthetic), the coll_algo it binds
 each algorithm name to, its strategy, and a `unit_record` in the variant's
 runs when it ends. A job of the variant keeps the facts of an execution
 (hosts, library, start, end); the settings it ran with are the run's
