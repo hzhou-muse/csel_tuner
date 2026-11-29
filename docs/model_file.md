@@ -161,7 +161,7 @@ masks, never selected, and has no fit; the file does not list it.
 
 An `@algo` line starts an algorithm's section; the lines up to the next
 `@algo` or `@end` belong to it. It has three parts, the parts of an
-algo_model (design.md §15): the identity lines (`info`, a selection file's
+algorithm's model (design.md §15): the identity lines (`info`, a selection file's
 `map`) right after `@algo`, then an `@fit` line and the fit's lines (`grid`,
 `penalty`, `curve`; a parameter file's `map`), and an `@data` line and the
 measurements (`params`, `meas`, `pre`). `@fit` and `@data` come in either

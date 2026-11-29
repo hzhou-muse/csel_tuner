@@ -2,7 +2,7 @@
 share, and the restriction sets.
 
     v = select_variant(default_tags("bcast"), layouts, domain, conditions)
-    x = v.model(coll_algo(entry))          # the variant's select_model of that algorithm (new: empty)
+    x = v.model(coll_algo(entry))          # the variant's algo_model of that algorithm (new: empty)
     v.update_masks(algos); v.sets()        # {restriction mask: [layouts]}
     v.set_models(mask)                     # the fitted models allowed in a set
     v.merge(later)                         # a later block of the same variant onto this one
@@ -12,14 +12,14 @@ coll_variant: one collective under one variant (docs/design.md, section 15)
       conditions, launch, datatype, counts), flat; tag_key(tags) names it
     - frame: layouts, domain, conditions (the restriction names, bit k = conditions[k])
     - jobs (one per execution), runs (one per collmodel run), notes
-    - models {coll_algo key: algo_model}; sizes: the grid of their fits
+    - models {coll_algo key: model_class}; sizes: the grid of their fits
 select_variant(coll_variant): for selection; masks per layout (from the prechecks) -> sets()
-param_variant(coll_variant): for a parameter model; its models are param_model
+param_variant(coll_variant): for a parameter model; its models are algo_param_model
 tags: default_tags(), tag_key(), tag_str(), tags_match(), parse_sel(), input_conditions()
 """
 import json
 
-from .algo_model import algo_data, algo_fit, param_model, select_model
+from .algo_model import algo_data, algo_fit, algo_model, algo_param_model
 from .kinds import RECIPES, datatype, is_v, run_variant
 from .restrict import infer_mask, mem_known
 
@@ -34,7 +34,7 @@ class coll_variant:
         self.layouts = sorted(tuple(l) for l in layouts)
         self.domain = domain if domain is not None else {}
         self.conditions = list(conditions)
-        self.models = {}                # coll_algo key -> algo_model, in the order added
+        self.models = {}                # coll_algo key -> model_class, in the order added
         self.jobs = []                  # [{...}], a record's "job" is an index here
         self.runs = []                  # one per collmodel run: settings, stop, estimate
         self.notes = []
@@ -58,14 +58,14 @@ class coll_variant:
     # ---- models ----------------------------------------------------------
 
     def model(self, algo):
-        """The algo_model of a coll_algo, added (empty) if the variant has none."""
+        """The model (model_class) of a coll_algo, added (empty) if the variant has none."""
         k = algo.key()
         if k not in self.models:
             self.models[k] = self.model_class(algo)
         return self.models[k]
 
     def add(self, x):
-        """Add an algo_model (replacing one with its key)."""
+        """Add a model (replacing one with its key)."""
         self.models[x.key()] = x
         return x
 
@@ -90,7 +90,7 @@ class coll_variant:
         return len(self.jobs) - 1
 
     def records(self, kind="meas"):
-        """Every model's records of a kind ("meas" or "pre"), each with its model: [(algo_model, rec)]."""
+        """Every model's records of a kind ("meas" or "pre"), each with its model: [(model, rec)]."""
         return [(x, r) for x in self.models.values() for r in getattr(x.data, kind)]
 
     # ---- frame -----------------------------------------------------------
@@ -116,7 +116,7 @@ class coll_variant:
     def merge(self, later):
         """A later block of the same variant onto this one: its jobs and runs appended (a job or run
         both have, once; its job indices mapped), each model merged onto the one with its key
-        (algo_model.merge) or added, layouts and domain the union. ValueError if the tags differ or
+        (model_class.merge) or added, layouts and domain the union. ValueError if the tags differ or
         the conditions do not extend each other."""
         if later.key() != self.key():
             raise ValueError("merge: %s onto %s" % (tag_str(later.tags), tag_str(self.tags)))
@@ -142,7 +142,7 @@ class coll_variant:
                 self.models[k].merge(x, jobmap)
             else:
                 y = self.model_class(x.algo, fit=x.fit)
-                y.data.merge(x.data, jobmap)
+                y.data.merge(x.data, jobmap, y.meas_key)
                 self.models[k] = y
         self.layouts = sorted(set(self.layouts) | set(later.layouts))
         for k, (lo, hi) in later.domain.items():
@@ -159,12 +159,12 @@ class select_variant(coll_variant):
     """A coll_variant for selection: each layout's restriction mask (the conditions true there,
     from the prechecks) and the restriction sets they form."""
 
-    model_class = select_model
+    model_class = algo_model
 
     def __init__(self, tags, layouts=(), domain=None, conditions=()):
         super().__init__(tags, layouts, domain, conditions)
         self.masks = {}                 # layout -> restriction mask
-        self._views = {}                # name -> (signature, joint select_model), fitted()
+        self._views = {}                # name -> (signature, joint algo_model), fitted()
 
     def merge(self, later):
         """coll_variant.merge, then the masks from the merged prechecks (later's where none)."""
@@ -174,7 +174,7 @@ class select_variant(coll_variant):
             self.update_masks([x.algo for x in self.models.values()])
 
     def fitted(self):
-        """{name: select_model} of the algorithms with curves, the view selection uses: a name's one
+        """{name: algo_model} of the algorithms with curves, the view selection uses: a name's one
         fitted model, or of several (other inner selections at other layouts) a joint view, their
         curves together (a later model's at a layout where two have one)."""
         out = {}
@@ -196,7 +196,7 @@ class select_variant(coll_variant):
             for x in xs:
                 curves.update(x.fit.curves)
             data = algo_data([r for x in xs for r in x.data.meas], [r for x in xs for r in x.data.pre])
-            have = self._views[name] = (sig, select_model(xs[-1].algo, data, algo_fit(xs[-1].fit.sizes, curves)))
+            have = self._views[name] = (sig, algo_model(xs[-1].algo, data, algo_fit(xs[-1].fit.sizes, curves)))
         return have[1]
 
     def owner(self, name, lay):
@@ -224,7 +224,7 @@ class select_variant(coll_variant):
 
     def left_out(self):
         """The names of the algorithms with a failed precheck their restrictions do not explain
-        (select_model.left_out): never selected, and kept without a fit (update_masks)."""
+        (algo_model.left_out): never selected, and kept without a fit (update_masks)."""
         return sorted({x.name for x in self.models.values() if x.left_out(self.conditions, self.masks)})
 
     def feasible(self):
@@ -289,9 +289,9 @@ class select_variant(coll_variant):
 
 
 class param_variant(coll_variant):
-    """A coll_variant of a parameter model file: its models are param_model."""
+    """A coll_variant of a parameter model file: its models are algo_param_model."""
 
-    model_class = param_model
+    model_class = algo_param_model
 
 
 # ---- a collection of variants ------------------------------------------------------
