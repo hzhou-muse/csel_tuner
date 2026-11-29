@@ -114,9 +114,10 @@ class coll_variant:
     # ---- merge -----------------------------------------------------------
 
     def merge(self, later):
-        """A later block of the same variant onto this one: its jobs and runs appended (its job
-        indices shifted), each model merged onto the one with its key (algo_model.merge) or added,
-        layouts and domain the union. ValueError if the tags or the conditions differ."""
+        """A later block of the same variant onto this one: its jobs and runs appended (a job or run
+        both have, once; its job indices mapped), each model merged onto the one with its key
+        (algo_model.merge) or added, layouts and domain the union. ValueError if the tags differ or
+        the conditions do not extend each other."""
         if later.key() != self.key():
             raise ValueError("merge: %s onto %s" % (tag_str(later.tags), tag_str(self.tags)))
         if later.conditions != self.conditions:
@@ -124,16 +125,24 @@ class coll_variant:
             if long_[:len(short)] != short:
                 raise ValueError("%s: conditions %s and %s" % (tag_str(self.tags), self.conditions, later.conditions))
             self.conditions = list(long_)
-        shift = len(self.jobs)
-        self.jobs += later.jobs
-        self.runs += [dict(r, jobs=[j + shift for j in r.get("jobs", [])]) if "jobs" in r else r for r in later.runs]
+        jobmap = {}                     # later's job index -> this one's (a job both have: once)
+        for i, j in enumerate(later.jobs):
+            if j in self.jobs:
+                jobmap[i] = self.jobs.index(j)
+            else:
+                jobmap[i] = len(self.jobs)
+                self.jobs.append(j)
+        for r in later.runs:
+            r = dict(r, jobs=[jobmap[j] for j in r["jobs"]]) if "jobs" in r else r
+            if r not in self.runs:
+                self.runs.append(r)
         self.notes += [n for n in later.notes if n not in self.notes]
         for k, x in later.models.items():
             if k in self.models:
-                self.models[k].merge(x, shift)
+                self.models[k].merge(x, jobmap)
             else:
                 y = self.model_class(x.algo, fit=x.fit)
-                y.data.merge(x.data, shift)
+                y.data.merge(x.data, jobmap)
                 self.models[k] = y
         self.layouts = sorted(set(self.layouts) | set(later.layouts))
         for k, (lo, hi) in later.domain.items():
@@ -274,6 +283,40 @@ class param_variant(coll_variant):
     """A coll_variant of a parameter model file: its models are param_model."""
 
     model_class = param_model
+
+
+# ---- a collection of variants ------------------------------------------------------
+
+
+def select(variants, sel=None):
+    """The variants whose tags match sel ({tag: value})."""
+    return [v for v in variants if tags_match(v.tags, sel)]
+
+
+def one(variants, sel=None):
+    """The one variant sel selects (ValueError if none or several, listing the variants)."""
+    found = select(variants, sel)
+    if len(found) == 1:
+        return found[0]
+    raise ValueError("%s units select %s (the file's units: %s)"
+                     % ("no" if not found else "several", ",".join("%s=%s" % kv for kv in (sel or {}).items())
+                        or "the only unit", "; ".join(tag_str(v.tags) for v in variants) or "none"))
+
+
+def find(variants, tags):
+    """The variant with these tags, or None."""
+    k = tag_key(tags)
+    return next((v for v in variants if v.key() == k), None)
+
+
+def put(variants, v):
+    """Replace the variant with v's tags by v, else append it; True if it replaced one."""
+    for i, u in enumerate(variants):
+        if u.key() == v.key():
+            variants[i] = v
+            return True
+    variants.append(v)
+    return False
 
 
 # ---- tags ------------------------------------------------------------------------
