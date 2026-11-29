@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Turn model files (collmodel/6 .model, or the JSON /5 or /4, from bin/collmodel; --colls and --unit
+"""Turn model files (collmodel/7 .model, from bin/collmodel; --colls and --unit
 select units) into an MPICH collective-selection JSON (builder v3, csel_tuner/tree.py).
 
     bin/colltree bcast.model [bcast_gpu.model] --out bcast_tuning.json [--tol 0.005] [--node-aware]
@@ -561,7 +561,7 @@ def variant_report(op, mem, units, trees):
 
 def unit_sets(model, base):
     """{mask: [layouts]} of a variant unit: its base set (its input conditions) at every layout, and
-    each other mask at the layouts where exactly it holds (Model.sets() for base 0)."""
+    each other mask at the layouts where exactly it holds (select_variant.sets() for base 0)."""
     out = {base: list(model.layouts)}
     for lay in model.layouts:
         mk = model.masks.get(lay, 0)
@@ -884,7 +884,7 @@ def main(argv=None):
                     "coll=allgather,inplace=0; default: every unit of each file")
     ap.add_argument("--colls", help="the collectives to build, e.g. bcast,ibcast; default: every collective "
                     "among the selected units")
-    ap.add_argument("model", nargs="+", help="model files (collmodel/6, or the JSON /5 or /4): per collective "
+    ap.add_argument("model", nargs="+", help="model files (collmodel/7): per collective "
                     "one unit of host buffers, optionally one of device buffers")
     ap.add_argument("--out", required=True, help="selection JSON to write")
     ap.add_argument("--tol", type=float, default=0.005, help="allowed predicted geomean regret over the full tree")

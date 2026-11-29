@@ -1399,13 +1399,13 @@ def parse_args(argv):
                    "algorithm in --catalog")
     ap.add_argument("--exclude-algs", default="", metavar="A,B", help="leave these catalog algorithms out of "
                     "--algs all (e.g. one that hangs)")
-    ap.add_argument("--out", help="model file to write (collmodel/6 text, name it *.model; with --alg alone a "
+    ap.add_argument("--out", help="model file to write (collmodel/7 text, name it *.model; with --alg alone a "
                     "collmodel/1 JSON file): this run's unit goes into it as one of its own, replacing a unit "
                     "with the same tags; its other units stay. With --model, it includes the --model file "
                     "(include MODEL sha256=...) and holds only the units this run measured, which override "
                     "the included ones")
     ap.add_argument("--model", metavar="MODEL", help="add to this run's unit (the one with its tags: --op, "
-                    "--inplace, --counts, --mem) in this model file (collmodel/6): the algorithms of "
+                    "--inplace, --counts, --mem) in this model file (collmodel/7): the algorithms of "
                     "--algs that it does not have, and the layouts of --layouts")
     ap.add_argument("--layouts", metavar="NxPPN,...", help="with --model: layouts of this allocation, also beyond "
                     "the model's, at which to measure its algorithms: those --algs names if it has them, else all, "
