@@ -173,6 +173,15 @@ class select_variant(coll_variant):
         if any(x.data.precheck for x in self.models.values()):
             self.update_masks([x.algo for x in self.models.values()])
 
+    def refit(self):
+        """Every fit from its model's data (algo_fit.refit, on its grid), so the fits a model file
+        holds are a function of its data. A model without a fit (left out, or measured under an
+        earlier inner selection) stays without one; a fit without plain measurements (imported)
+        stays as it is."""
+        for x in self.models.values():
+            if x.fit is not None and x.data.plain():
+                x.fit = algo_fit.refit(x.data, x.fit.sizes)
+
     def fitted(self):
         """{name: algo_model} of the algorithms with curves, the view selection uses: a name's one
         fitted model, or of several (other inner selections at other layouts) a joint view, their

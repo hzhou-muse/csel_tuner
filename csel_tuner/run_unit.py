@@ -314,6 +314,7 @@ class coll_unit:
         rec.settings = {k: v for k, v in self.job.items() if k not in JOB_FACTS}
         rec.jobs = list(range(a._jobs_before, len(m.jobs)))
         m.runs.append(rec.to_dict())
+        m.refit()           # the builders' curves steered the sampling; the file's are refit(data)
         try:
             write_unit(a.out, m, a.model)
         except Exception as e:

@@ -273,8 +273,10 @@ can win.
   step wide.
 - **Pruning:** at risk checks the model's prediction decides the coarse
   pass: sizes where an algorithm is predicted > 2x slower than the
-  predicted best are skipped (its curve there is the prediction, corrected
-  by the measured residuals). Random checks measure everything.
+  predicted best are skipped (while sampling, its curve there is the
+  prediction corrected by the measured residuals; the file's curve is the
+  refit of §12.6, a prior of the same kind without the run's order). Random checks
+  measure everything.
 - **Model (OptimumModel):** one LayoutModel per algorithm; selection =
   argmin of the predicted times.
 - **Layout loop** as v1, with the risk score = difference of the two
@@ -635,10 +637,10 @@ independent parts (either may be empty):
   (algorithm, layout) with the job and the error message; the catalog's
   restriction bit names by index; and each inner selection file by content
   hash, with its content (tens of kB).
-- **`fit`**, derived: the per-algorithm layout models (§5) per restriction
-  set, the selection and the regret estimate, with the fitting code's
-  version. Curves are refit from the measurements (`algo_fit.refit`) when
-  blocks of a variant with measurements of their own merge (§12.5); a
+- **`fit`**, derived: the per-algorithm curves and penalty of the layout
+  models (§5), a function of `data` (`algo_fit.refit`, §12.6) that the file
+  caches. collmodel writes every unit's curves as refit(data), and blocks of
+  a variant with measurements of their own refit when they merge (§12.5); a
   `collmodel --refit` command is not there yet.
 
 **Growth anchors** (`collmodel --growth-anchors`) are records of a fixed
@@ -663,14 +665,13 @@ sampler keeps retrying a timed-out batch: there a point is needed for the
 curve, and a hang is more likely a fault than a cost.
 
 *Alternative, not adopted for now:* store only `data` and fit on load. The
-fit is a function of the data and the fitter version (per-layout PCHIP and
-the penalty a(m): seconds, less than building
-the tree), and fitting from measured points would free
-it from the 4-per-octave grid, which now fixes the size resolution of
-crossovers and thresholds at one grid step (about 19%); off-grid sizes
-could bracket a jump to a few bytes. The costs: rules the stored curve now
-hides (the value at sizes pruned at a layout, merging repeated measurements
-of a point across jobs) and a refit in every tool that reads the model.
+fit is a function of the data and the fitter version (§12.6: per-layout
+PCHIP, the cross-layout prior and the penalty a(m): seconds, less than
+building the tree), and fitting from measured points would free it from the
+4-per-octave grid, which now fixes the size resolution of crossovers and
+thresholds at one grid step (about 19%); off-grid sizes could bracket a jump
+to a few bytes. The cost is a refit in every tool that reads the model, so
+the file keeps the fit as a cache.
 
 The **journal** stays a per-job crash log for `--resume` (§4) and audit,
 one per unit when a run has several. At the end of a job its measurements
@@ -896,6 +897,42 @@ are kept small on purpose:
 - **Writing keeps the structure.** A run appends its own blocks and keeps
   the include lines; `--merge` is the one way to flatten, for a
   self-contained file to archive or hand over.
+
+### 12.6 The fit is a function of the data
+
+While sampling, a builder gives a layout's curve a **prior**: the
+cross-layout prediction from the layouts measured before it in that run,
+corrected by the residuals at the sizes it measured there. The prior lets it
+skip sizes (pruning) and refine only where the measurements disagree with
+it. The curve that results depends on the run's history: which layouts came
+first, which builder, which settings. A model file that kept those curves
+would hold information its measurements do not, so a merge, a refit or a
+file of data alone could not reproduce it, and the same measurements
+gathered in another order would give another model.
+
+So the priors only steer sampling, and the curves in the file are
+`algo_fit.refit(data)`, one rule independent of the order of measurement,
+which collmodel applies to every fit of a unit before writing it:
+
+1. **Base layouts** are those an algorithm was measured at both ends of the
+   grid. Their own curves, PCHIP (log-log) through the medians at each
+   measured size, need no extrapolation.
+2. **Every layout's curve** is the prediction of the LayoutModel of the
+   other base layouts (of its class, single-node or not, where the class
+   has at least three, else all), its penalty fitted once on all base
+   curves, plus PCHIP of the residuals at the layout's measured sizes, held
+   constant beyond them. A size measured elsewhere but not here takes the
+   shape the others show; a layout's own points are never extrapolated.
+3. With fewer than three base layouts, a layout keeps its own curve, held
+   constant beyond its measured sizes.
+
+PCHIP's own extrapolation is what this avoids: an algorithm measured only
+at small sizes, where it was competitive, has a curve that continues past
+its last point by the slope of its last pieces, which can fall below the
+algorithm that actually wins there. On the replay data, curves fitted per
+layout without a prior make selection regret many times worse, while this
+rule selects as well as the builders' own curves. A model converted from an
+older format keeps the curves it had until a run writes the unit again.
 
 ## 13. Limitations and next steps
 

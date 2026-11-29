@@ -170,7 +170,10 @@ curves but without data selects as one with both, but cannot be refit,
 extended or merged with new measurements; one with data but no fit has no
 curves (loading does not derive one; an algorithm left out or measured under
 an earlier inner selection keeps its data without a fit on purpose). A line
-outside its part is an error.
+outside its part is an error. collmodel writes every `@fit` as the refit of
+its `@data` (`algo_fit.refit`, design.md §12.6), so `@fit` is a cache: a
+file converted from an older format keeps its earlier curves until a run
+writes the unit again.
 
 | Line | Syntax | Meaning |
 |---|---|---|
@@ -181,7 +184,7 @@ outside its part is an error.
 | `params` | `params NAME ...` | a parameter file: the parameters each `meas` line carries, in its columns |
 | `grid` | `grid m ...` | its fit's grid, where it differs from the unit's |
 | `penalty` | `penalty intra\|inter A ...` or `penalty intra\|inter -` | the non-power-of-two penalty a(m) of its layout model, one value per grid size, for single-node (`intra`) or multi-node (`inter`) layouts; `-`: nothing fitted for that class (below) |
-| `curve` | `curve NxPPN V ...` | log2 of the time in µs at every grid size, at one layout where it was sampled: measured sizes exactly, the others interpolated or, where pruned, the cross-layout prediction corrected by the measured residuals |
+| `curve` | `curve NxPPN V ...` | log2 of the time in µs at every grid size, at one layout where it was measured: the cross-layout prediction of the other fully measured layouts corrected by the residuals at its measured sizes (design.md §12.6), so measured sizes exactly and the others in the shape the other layouts show |
 | `meas` | `meas N PPN M WALL JOB FLAGS [P ...] T ...` | one measurement (columns below) |
 | `precheck` | `precheck N PPN OK JOB [MSG]` | one precheck: whether the forced algorithm ran at the layout (`OK` 1 or 0), the job, and MPICH's error message (the rest of the line) when it did not |
 

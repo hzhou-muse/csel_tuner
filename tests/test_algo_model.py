@@ -11,7 +11,7 @@ sys.path.insert(0, REPO)
 
 from csel_tuner.algo_model import algo_fit, algo_model, algo_param_model  # noqa: E402
 from csel_tuner.coll_algo import catalog_entry, coll_algo  # noqa: E402
-from csel_tuner.single import GridSampler  # noqa: E402
+from csel_tuner.single import GridSampler, LayoutModel  # noqa: E402
 
 SIZES = [1, 2, 4, 8, 16, 32, 64, 128, 256]
 
@@ -35,6 +35,29 @@ def test_empty_and_refit():
     # a fit alone (no data) predicts
     y = algo_model(x.algo, fit=algo_fit(SIZES, {(1, 2): np.zeros(len(SIZES)), (1, 8): np.ones(len(SIZES))}))
     assert not y.data.meas and y.predict(1, 2).tolist() == [0.0] * len(SIZES)
+
+
+def test_refit_from_data():
+    """refit(data): order-independent; a layout measured over part of the grid takes the shape of the
+    base layouts (measured at both ends) beyond its points, not an extrapolation of its own."""
+    import random
+    x = algo_model(coll_algo(catalog_entry("bcast", "binomial", {})))
+    base = [(2, 1), (2, 4), (4, 1), (4, 4), (8, 2)]
+    for n, q in base:
+        for m in SIZES:
+            x.data.add_meas(0, n, q, m, [t_of(m, n * q)], 1.0)
+    for m in SIZES[:3]:                                     # pruned above m=4 at (8, 4)
+        x.data.add_meas(1, 8, 4, m, [2 * t_of(m, 32)], 1.0)
+    fit = algo_fit.refit(x.data, SIZES)
+    random.Random(1).shuffle(x.data.meas)
+    again = algo_fit.refit(x.data, SIZES)
+    assert all(np.array_equal(fit.curves[l], again.curves[l]) for l in fit.curves)
+    own = {l: fit.curves[l] for l in base}
+    prior = LayoutModel(own, a=LayoutModel(own).a).predict(8, 4)
+    c = fit.curves[(8, 4)]
+    assert np.allclose(c[:3], np.log2([2 * t_of(m, 32) for m in SIZES[:3]]))     # its measurements
+    assert np.allclose(c[3:] - prior[3:], c[2] - prior[2])  # beyond: the prior, its last residual kept
+    assert np.allclose(fit.curves[(4, 4)], np.log2([t_of(m, 16) for m in SIZES]), atol=0.01)
 
 
 def test_merge():
@@ -92,6 +115,7 @@ def test_param_model():
 
 if __name__ == "__main__":
     test_empty_and_refit()
+    test_refit_from_data()
     test_merge()
     test_left_out()
     test_param_model()
