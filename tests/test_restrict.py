@@ -11,7 +11,7 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, REPO)
 sys.path.insert(0, os.path.join(REPO, "bin"))
 
-from csel_tuner.algos import Catalog  # noqa: E402
+from csel_tuner.coll_algo import catalog  # noqa: E402
 from csel_tuner.restrict import plan_sets, precheck  # noqa: E402
 from csel_tuner.tree import json_choice  # noqa: E402
 
@@ -54,15 +54,15 @@ alltoall-intra:
 """
 
 
-def catalog(text=CATALOG):
+def load_catalog(text=CATALOG):
     f = tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False)
     f.write(text)
     f.close()
-    return Catalog.load(f.name)
+    return catalog.load(f.name)
 
 
 def test_catalog():
-    cat = catalog()
+    cat = load_catalog()
     algs = cat.algorithms("bcast")
     assert [a.name for a in algs] == ["binomial", "smp", "tree", "release_gather", "nb"]
     bits = cat.restriction_bits()       # every non-threshold condition, file order, for every op
@@ -78,7 +78,7 @@ def test_catalog():
     assert cat.conditions["comm_size"] and not cat.conditions["inplace"]
     # an index that is not the next one is an error
     try:
-        catalog(CATALOG.replace("    3  - hierarchical", "    5  - hierarchical"))
+        load_catalog(CATALOG.replace("    3  - hierarchical", "    5  - hierarchical"))
         assert False, "accepted a wrong index"
     except ValueError:
         pass
@@ -102,14 +102,14 @@ def test_general_inner():
     text = CATALOG.replace("    4  - MPIDI_CH4_release_gather: MPIDI_POSIX_check_release_gather #if defined(MPIDI_CH4_SHM_POSIX)",
                            "    4  - MPIDI_CH4_release_gather: MPIDI_POSIX_check_release_gather #if defined(MPIDI_CH4_SHM_POSIX)\n"
                            "    5  - gpu:                      MPIR_Csel_is_gpu")
-    cat = catalog(text.replace("# ----\nbcast-intra", GENERAL + "# ----\nbcast-intra"))
+    cat = load_catalog(text.replace("# ----\nbcast-intra", GENERAL + "# ----\nbcast-intra"))
     algs = {a.name: a for a in cat.algorithms("bcast")}
     assert [str(x) for x in algs["nb"].inner] == ["ibcast-intra@comm"]
     assert [str(x) for x in algs["buffer_swap"].inner] == ["bcast-intra@comm[gpu_local=0]"]
     assert algs["buffer_swap"].restrictions == ["gpu_local"] and algs["buffer_swap"].leaf == "MPIR_Coll_buffer_swap"
     assert algs["buffer_swap"].inner[0].cond == {"gpu_local": 0} and algs["nb"].leaf == "MPIR_Coll_nb"
-    assert [a.name for a in catalog().algorithms("bcast")][-1] == "nb"
-    assert [str(x) for x in catalog().algorithms("bcast")[-1].inner] == ["ibcast-intra@comm"]
+    assert [a.name for a in load_catalog().algorithms("bcast")][-1] == "nb"
+    assert [str(x) for x in load_catalog().algorithms("bcast")[-1].inner] == ["ibcast-intra@comm"]
     # neither nb (another op's tree) nor buffer_swap (host buffers) can make smp's inner calls stale
     feas = {(2, 4): {"smp", "nb", "buffer_swap", "binomial"}, (1, 4): {"nb", "buffer_swap", "binomial"},
             (2, 1): {"nb", "buffer_swap", "binomial"}}
@@ -118,7 +118,7 @@ def test_general_inner():
     feas[(1, 4)].add("smp")
     assert fixed_point([algs["smp"], algs["nb"]], feas, "bcast")[0]
     try:
-        catalog(text.replace("# ----\nbcast-intra", GENERAL.replace("[gpu=0]", "[gpu]") + "# ----\nbcast-intra")
+        load_catalog(text.replace("# ----\nbcast-intra", GENERAL.replace("[gpu=0]", "[gpu]") + "# ----\nbcast-intra")
                 ).algorithms("bcast")
         assert False, "accepted a malformed inner"
     except ValueError:
@@ -138,7 +138,7 @@ def test_old_style_negated_restriction():
     """A file from before the restrictions section and positive-only restrictions: the
     non-threshold conditions in file order, and !inplace a condition of its own."""
     a, b = CATALOG.index("restrictions:\n    0"), CATALOG.index("# ----\nbcast-intra")
-    cat = catalog((CATALOG[:a] + OLD_CONDITIONS + "\n" + CATALOG[b:])
+    cat = load_catalog((CATALOG[:a] + OLD_CONDITIONS + "\n" + CATALOG[b:])
                   .replace("restrictions: not_inplace", "restrictions: !inplace"))
     bits = cat.restriction_bits()
     assert bits == ["inplace", "pof2", "hierarchical", "MPIDI_CH4_release_gather", "!inplace"]
@@ -147,7 +147,7 @@ def test_old_style_negated_restriction():
 
 
 def test_precheck_and_sets():
-    cat = catalog()
+    cat = load_catalog()
     algs = [a for a in cat.algorithms("bcast") if a.name != "smp"]
     bits = cat.restriction_bits()
     layouts = [(1, 2), (1, 4), (2, 1), (2, 4)]
@@ -164,7 +164,7 @@ def test_precheck_and_sets():
 def test_infer_complementary():
     """inplace / not_inplace decided by which of the two alltoall algorithms ran."""
     from csel_tuner.restrict import infer_mask
-    cat = catalog()
+    cat = load_catalog()
     algs, bits = cat.algorithms("alltoall", nb=False), cat.restriction_bits()
     assert infer_mask({"brucks"}, algs, bits) == (2, 0)
     assert infer_mask({"pairwise_sendrecv_replace"}, algs, bits) == (1, 0)
@@ -203,21 +203,24 @@ def test_dispatch_and_choice():
 def test_masks_and_fixed_point():
     """A compositional algorithm prechecked into a model: its restriction moves
     the layouts where it runs to a new set; the two-stage check."""
-    from csel_tuner.model import Model
+    from csel_tuner.coll_algo import coll_algo
     from csel_tuner.restrict import fixed_point
-    cat = catalog()
+    from helpers import named, variant
+    cat = load_catalog()
     bits = cat.restriction_bits()
     algs = [a for a in cat.algorithms("bcast") if a.name in ("binomial", "smp", "release_gather")]
     smp = [a for a in algs if a.name == "smp"]
     layouts = [(1, 4), (2, 1), (2, 4), (4, 2)]
-    m = Model("bcast", [1, 2], layouts, {}, bits)
+    m = variant("bcast", layouts, {}, bits)
+    for x in algs:
+        m.model(coll_algo(x))
     for lay in layouts:
-        m.add_precheck(0, "binomial", lay[0], lay[1], True)
-        m.add_precheck(0, "release_gather", lay[0], lay[1], lay[0] == 1)
+        named(m, "binomial").data.add_pre(0, lay[0], lay[1], True)
+        named(m, "release_gather").data.add_pre(0, lay[0], lay[1], lay[0] == 1)
     m.update_masks(algs)
     assert m.masks == {(1, 4): 16, (2, 1): 0, (2, 4): 0, (4, 2): 0}
     for lay in layouts:
-        m.add_precheck(1, "smp", lay[0], lay[1], lay[0] > 1 and lay[1] > 1)
+        named(m, "smp").data.add_pre(1, lay[0], lay[1], lay[0] > 1 and lay[1] > 1)
     m.update_masks(algs)
     assert m.masks == {(1, 4): 16, (2, 1): 0, (2, 4): 8, (4, 2): 8}
     assert m.sets() == {0: layouts, 8: [(2, 4), (4, 2)], 16: [(1, 4)]}
@@ -249,11 +252,11 @@ def test_two_set_replay():
         subprocess.run([sys.executable, os.path.join(REPO, "bin", "collmodel"), "--replay", "--algs", "all",
                         "--catalog", cat, "--replay-alias", "release_gather=auto@single",
                         "--budget-node-h", "0.5", "--out", model], check=True, capture_output=True)
-        from csel_tuner.model import Model
-        d = Model.load(model)
+        from helpers import curves, load
+        d = load(model)
         # nb and smp are compositional: added later with the tuning file of their inner calls
-        assert sorted(d.sets()) == [0, 16] and d.left_out == [] and not {"nb", "smp"} & set(d.algorithms)
-        assert all(l[0] == 1 for l in d.sets()[16]) and set(d.curves["release_gather"]) <= set(d.sets()[16])
+        assert sorted(d.sets()) == [0, 16] and d.left_out() == [] and not {"nb", "smp"} & set(d.names())
+        assert all(l[0] == 1 for l in d.sets()[16]) and set(curves(d)["release_gather"]) <= set(d.sets()[16])
         subprocess.run([sys.executable, os.path.join(REPO, "bin", "colltree"), model, "--out", tuning],
                        check=True, capture_output=True)
         t = json.load(open(tuning))
@@ -279,7 +282,7 @@ def test_compositional_add_replay():
     if not have_data():
         print("skipped: no replay data")
         return
-    from csel_tuner.model import Model
+    from helpers import curves, load
     with tempfile.TemporaryDirectory() as tmp:
         cat = os.path.join(tmp, "coll_algorithms.txt")
         with open(cat, "w") as f:
@@ -292,12 +295,12 @@ def test_compositional_add_replay():
         run(os.path.join(REPO, "bin", "colltree"), m1, "--out", t1)
         run(os.path.join(REPO, "bin", "collmodel"), "--replay", "--model", m1, "--algs", "smp", "--catalog",
             cat, *alias, "--inner-selection", t1, "--out", m2)
-        d = Model.load(m2)
+        d = load(m2)
         assert sorted(d.sets()) == [0, 8, 16] and all(n > 1 and q > 1 for n, q in d.sets()[8])
-        assert d.curves["smp"] and set(d.curves["smp"]) <= set(d.sets()[8])
-        h = d.fit_inner["smp"]
-        assert d.inner_files[h] == open(t1).read()
-        assert all(r.get("inner") == h for r in d.measurements if r["alg"] == "smp")
+        assert curves(d)["smp"] and set(curves(d)["smp"]) <= set(d.sets()[8])
+        x = d.current("smp")
+        assert x.algo.inner.tree == open(t1).read()
+        assert [y for y in d.by_name("smp") if y.data.meas] == [x]
         assert d.runs[-1]["algs"] == ["smp"] and d.runs[-1]["anchors"]["points"] > 0
         r = run(os.path.join(REPO, "bin", "colltree"), m2, "--out", t2)
         t = json.load(open(t2))
@@ -309,8 +312,8 @@ def test_compositional_add_replay():
                 "--catalog", cat, *alias, "--inner-selection", t2, "--anchors", "0",
                 "--out", os.path.join(tmp, "m3.json"))
         assert "its curves are replaced" in r.stderr
-        d3 = Model.load(os.path.join(tmp, "m3.json"))
-        assert d3.fit_inner["smp"] != h and d3.inner_files[d3.fit_inner["smp"]] == open(t2).read()
+        d3 = load(os.path.join(tmp, "m3.json"))
+        assert d3.current("smp").key() != x.key() and d3.current("smp").algo.inner.tree == open(t2).read()
 
 
 if __name__ == "__main__":

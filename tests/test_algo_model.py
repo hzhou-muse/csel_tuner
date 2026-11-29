@@ -1,0 +1,96 @@
+"""algo_model: data and fit apart (either empty), the refit from measurements (the same curve as
+the sampler's without a prior), the merge of a later block (measurements by key, prechecks by
+layout, curves refit), left_out, and a param_model's key with its parameters."""
+import os
+import sys
+
+import numpy as np
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, REPO)
+
+from csel_tuner.algo_model import algo_fit, param_model, select_model  # noqa: E402
+from csel_tuner.coll_algo import catalog_entry, coll_algo  # noqa: E402
+from csel_tuner.single import GridSampler  # noqa: E402
+
+SIZES = [1, 2, 4, 8, 16, 32, 64, 128, 256]
+
+
+def t_of(m, n=1):
+    return 5.0 + 0.01 * m * n
+
+
+def test_empty_and_refit():
+    x = select_model(coll_algo(catalog_entry("bcast", "binomial", {})))
+    assert x.key() == "binomial" and x.fit is None and not x.has_fit and not x.data.meas
+    lay = (2, 4)
+    g = GridSampler(lambda ms: [t_of(m) for m in ms], SIZES, step=4).run()
+    for i in sorted(g.vals):
+        x.data.add_meas(0, *lay, SIZES[i], [2 ** v for v in g.vals[i]], 10.0)
+    x.data.add_meas(0, *lay, 3, [99.0], 1.0)                  # off the grid: not in the fit
+    x.data.add_meas(0, *lay, 4, [1e6], 1.0, anchor=True)      # anchors: not in the fit
+    x.fit = algo_fit.refit(x.data, SIZES)
+    assert np.allclose(x.fit.curves[lay], g.curve())
+    assert x.fit.layouts() == [lay] and x.data.layouts() == [lay]
+    # a fit alone (no data) predicts
+    y = select_model(x.algo, fit=algo_fit(SIZES, {(1, 2): np.zeros(len(SIZES)), (1, 8): np.ones(len(SIZES))}))
+    assert not y.data.meas and y.predict(1, 2).tolist() == [0.0] * len(SIZES)
+
+
+def test_merge():
+    algo = coll_algo(catalog_entry("bcast", "binomial", {}))
+    a, b = select_model(algo), select_model(algo)
+    for m in SIZES:
+        a.data.add_meas(0, 2, 4, m, [t_of(m)], 1.0)
+        a.data.add_meas(0, 2, 4, m, [t_of(m)], 1.0)            # repeats within a block stay
+    a.data.add_meas(0, 2, 4, 8, [t_of(8)], 1.0, growth=True)
+    a.data.add_pre(0, 2, 4, True)
+    a.data.add_pre(0, 4, 4, False, "no")
+    a.fit = algo_fit.refit(a.data, SIZES)
+    b.data.add_meas(1, 2, 4, 8, [t_of(8) * 2], 1.0)
+    b.data.add_meas(1, 4, 4, 8, [t_of(8, 4)], 1.0)
+    b.data.add_pre(1, 4, 4, True)
+    a.merge(b, {1: 4})
+    at8 = [r for r in a.data.meas if (r["N"], r["ppn"], r["m"]) == (2, 4, 8)]
+    assert len(at8) == 2 and {r.get("growth", False) for r in at8} == {True, False}
+    assert [r["t_us"] for r in at8 if not r.get("growth")] == [[t_of(8) * 2]]
+    assert sum(1 for r in a.data.meas if (r["N"], r["ppn"], r["m"]) == (2, 4, 4)) == 2
+    assert a.data.last_prechecks() == {(2, 4): True, (4, 4): True} and len(a.data.pre) == 2
+    assert {r["job"] for r in a.data.meas if r["N"] == 4} == {4}
+    # the curves were refit from the merged measurements: (2, 4) moved at m=8
+    assert a.fit.layouts() == [(2, 4), (4, 4)]
+    assert abs(2 ** a.fit.curves[(2, 4)][SIZES.index(8)] - t_of(8) * 2) < 1e-9
+    # a later fit without measurements replaces the earlier one
+    c = select_model(algo, fit=algo_fit(SIZES, {(1, 2): np.zeros(len(SIZES))}))
+    a.merge(c)
+    assert a.fit is c.fit
+
+
+def test_left_out():
+    x = select_model(coll_algo(catalog_entry("bcast", "binomial", {})))
+    assert not x.left_out()
+    x.data.add_pre(0, 1, 2, False)
+    assert x.left_out()
+    x.data.add_pre(1, 1, 2, True)           # the latest precheck counts
+    assert not x.left_out()
+    y = select_model(coll_algo(catalog_entry("bcast", "smp", {"restrictions": "hierarchical"})))
+    y.data.add_pre(0, 1, 2, False)
+    assert not y.left_out()                 # restricted: it may fail where its restriction does not hold
+
+
+def test_param_model():
+    algo = coll_algo(catalog_entry("bcast", "circ_graph", {}))
+    a, b = param_model(algo), param_model(algo)
+    a.data.add_meas(0, 2, 4, 64, [1.0], 1.0, params={"chunk_size": 1})
+    a.data.add_meas(0, 2, 4, 64, [2.0], 1.0, params={"chunk_size": 2})
+    b.data.add_meas(0, 2, 4, 64, [3.0], 1.0, params={"chunk_size": 2})
+    a.merge(b, {0: 1})
+    assert sorted((r["params"]["chunk_size"], r["t_us"][0]) for r in a.data.meas) == [(1, 1.0), (2, 3.0)]
+
+
+if __name__ == "__main__":
+    test_empty_and_refit()
+    test_merge()
+    test_left_out()
+    test_param_model()
+    print("ok")

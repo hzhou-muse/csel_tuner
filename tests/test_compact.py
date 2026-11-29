@@ -13,7 +13,7 @@ import numpy as np
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, REPO)
 
-from csel_tuner.model import Model  # noqa: E402
+from helpers import named, save, variant  # noqa: E402
 from csel_tuner.tree import fit_tree, prune_to  # noqa: E402
 
 ct = SourceFileLoader("colltree", os.path.join(REPO, "bin", "colltree")).load_module()
@@ -23,12 +23,11 @@ SIZES = [2 ** k for k in range(0, 21)]
 
 def model(curves, layouts=LAYOUTS):
     """A bcast model; curves: {algorithm: (latency, bandwidth)}."""
-    algs = {a: {"leaf": None, "restrictions": [], "mask": 0, "inner": []} for a in curves}
-    m = Model("bcast", SIZES, layouts, {"N": [1, 2], "ppn": [1, 8], "m": [SIZES[0], SIZES[-1]]}, [], algs)
+    m = variant("bcast", layouts, {"N": [1, 2], "ppn": [1, 8], "m": [SIZES[0], SIZES[-1]]}, [], algorithms=dict.fromkeys(curves))
     m.masks = {lay: 0 for lay in layouts}
     for a, (lat, bw) in curves.items():
         for lay in layouts:
-            m.set_curve(a, lay, np.log2(lat + np.array(SIZES, float) / bw))
+            named(m, a).set_curve(lay, np.log2(lat + np.array(SIZES, float) / bw), SIZES)
     return m
 
 
@@ -38,7 +37,7 @@ def build(models, *argv):
         paths = []
         for i, m in enumerate(models):
             paths.append(os.path.join(d, "m%d.json" % i))
-            m.save(paths[-1])
+            save(paths[-1], m)
         out = os.path.join(d, "out.json")
         args = [paths[0]] + [x for p in paths[1:] for x in ("--also", p)] + ["--out", out] + list(argv)
         if "--format" not in args:      # the legacy layout; test_reserved checks the new one
@@ -101,7 +100,6 @@ def test_also_fits_both():
     model picks a, jointly b. Layouts and sizes of the two may differ."""
     one = model({"a": (1.0, 1e9), "b": (1.1, 1e9)})
     two = model({"a": (4.0, 1e9), "b": (1.0, 1e9)}, LAYOUTS[:3])
-    two.sizes = SIZES
     assert leaves(build([one])["name=bcast-intra-0"]) == ["MPIR_Bcast_intra_a"]
     assert leaves(build([one, two])["name=bcast-intra-0"]) == ["MPIR_Bcast_intra_b"]
 

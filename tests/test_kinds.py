@@ -6,13 +6,12 @@ import json
 import os
 import sys
 import tempfile
-from importlib.machinery import SourceFileLoader
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, REPO)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from csel_tuner.algos import Inner  # noqa: E402
+from csel_tuner.coll_algo import inner_call  # noqa: E402
 from csel_tuner.kinds import classify, launch_known, measured, request, variants  # noqa: E402
 
 # the restrictions of MPICH's catalog after pmodels/mpich#8065, in index order
@@ -57,17 +56,17 @@ def test_launch_known():
 
 
 def test_missing_inner():
-    collmodel = SourceFileLoader("collmodel", os.path.join(REPO, "bin", "collmodel")).load_module()
+    from csel_tuner import run_unit as collmodel
 
     class A:
-        inner = [Inner.parse("i$coll-intra@comm", "bcast")]
+        inner = [inner_call.parse("i$coll-intra@comm", "bcast")]
     bcast_only = json.dumps({"name=bcast-intra-0": {}, "name=bcast-intra-auto": "call=bcast-intra-0"})
     assert collmodel.missing_inner(A, bcast_only) == ["ibcast-intra"]
     both = json.dumps({"name=bcast-intra-auto": {}, "name=ibcast-intra-auto": {}})
     assert collmodel.missing_inner(A, both) == []
     assert collmodel.missing_inner(A, None) == ["ibcast-intra"]
     # adding nb with a file that has bcast's tree only: refused, naming ibcast-intra, before any probe
-    from csel_tuner.model import Model
+    from csel_tuner.variant import default_tags, select_variant
     from test_restrict import CATALOG
     with tempfile.TemporaryDirectory() as tmp:
         cat, sel = os.path.join(tmp, "coll_algorithms.txt"), os.path.join(tmp, "t.json")
@@ -76,10 +75,11 @@ def test_missing_inner():
         with open(sel, "w") as f:
             f.write(bcast_only)
         bits = ["inplace", "not_inplace", "pof2", "hierarchical", "MPIDI_CH4_release_gather"]
-        m = Model("bcast", [1], [(1, 2)], {}, bits)
+        m = select_variant(default_tags("bcast"), [(1, 2)], {}, bits)
         a = argparse.Namespace(catalog=cat, op="bcast", exclude_algs="", algs=["nb"], inner_selection=sel,
                                replay=False, layouts=None, launch="host", max_stage=None,
-                               cvar_values=None, maps={})
+                               cvar_values=None, maps={}, grid=[1], inner_text=bcast_only)
+        collmodel.bind_algos(a, m)
         fail = lambda *x: sys.exit("probed")
         try:
             collmodel.extend(a, m, fail, fail, None, None, 1, None, None, None, None)

@@ -9,12 +9,11 @@ import re
 import subprocess
 import sys
 import tempfile
-from importlib.machinery import SourceFileLoader
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 COLLMODEL = os.path.join(REPO, "bin", "collmodel")
-collmodel = SourceFileLoader("collmodel", COLLMODEL).load_module()
-Model = collmodel.Model
+sys.path.insert(0, REPO)
+from csel_tuner import run_unit as collmodel  # noqa: E402
 
 
 def job(algs, exclude="", **kw):
@@ -81,7 +80,9 @@ def run(*args, check=True):
 def model(path):
     """What must not depend on the cut: the fit, the measurements (without their
     job, a resumed run has two) and the prechecks."""
-    d = Model.load(path).to_dict()
+    from helpers import load
+    from v6 import variant_to_v6
+    d = variant_to_v6(load(path))
     strip = lambda rs: sorted(json.dumps({k: v for k, v in r.items() if k != "job"}, sort_keys=True) for r in rs)
     return d["fit"], strip(d["data"]["measurements"]), strip(d["data"]["prechecks"])
 
@@ -130,7 +131,7 @@ def test_resume_with_fewer_algorithms():
         assert "dropped: " + FIXED[2] in r.stderr
         reused = int(re.search(r"\((\d+) from the journal\)", r.stdout).group(1))
         assert 0 < reused <= kept
-        assert {m["alg"] for m in Model.load(cut).measurements} <= set(FIXED[:2])
+        assert {x.name for x, _ in collmodel.model_file.load(cut)[0].records()} <= set(FIXED[:2])
         r = run("--algs", algs3, "--log", cut_log, "--out", cut, "--resume", check=False)
         assert r.returncode != 0 and "adds " + FIXED[2] in r.stderr
 
