@@ -339,7 +339,7 @@ def main():
     v = sub.add_parser("validate")
     for k in ("truth", "default", "tuned", "tuning"):
         v.add_argument("--" + k, required=True)
-    v.add_argument("--model", required=True, help="model file of one unit (collmodel/6, or the JSON /5 or /4)")
+    v.add_argument("--model", required=True, help="model file of one unit (collmodel/7)")
     v.add_argument("--tuning-node-aware")
     v.add_argument("--json")
     c = sub.add_parser("compare")
