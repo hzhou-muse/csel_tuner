@@ -18,12 +18,12 @@ repo for the tools themselves; this file assumes them.
 |---|---|---|---|
 | **plan** | `bin/collmodel --plan --colls ... --launch ... --catalog CAT` | → the units, their algorithms by stage, the trees each needs | none |
 | **create** | `bin/collmodel --colls C1,C2:all,... --launch host,gpu --algs all --max-stage 1 --catalog CAT ...` | → model `M0.model` (one unit per collective, variant and launch kind) | per unit its budget (`--budget-h`) or less; precheck: one probe per algorithm × layout |
-| **add** | `bin/collmodel --model Mi.model --colls C --algs X[,Y] ...` or `--layouts NxP,...` | `Mi` → `Mi+1` (keeps `Mi`'s other units) | only the new measurements, plus a few anchors |
+| **add** | `bin/collmodel --model Mi.model --colls C --algs X[,Y] ...` or `--layouts NxP,...` | `Mi` → `Mi+1`: includes `Mi`, holds only the grown units (which override `Mi`'s) | only the new measurements, plus a few anchors |
 | **next stage** | `... --model Mi.model --colls ... --algs all --max-stage k --inner-selection Ti.json` | `Mi` → `Mi+1` | as add; the launch loads `Ti`, the trees of the stages below k |
-| **merge** | `bin/collmodel --merge A.model --merge B.model --out C.model` | split jobs' files → one | none |
+| **merge** | `bin/collmodel --merge A.model --merge B.model --out C.model` | split jobs' files → one self-contained file (includes flattened) | none |
 | **tree** | `bin/colltree Mi.model --out Ti.json [--colls ...] [--node-aware]` | `Mi` → tuning file `Ti` for every collective and variant in it | seconds to a minute on the login or compute node; no measurement |
 | **validate** | `groundtruth/gen_plans.py --set validate`, `run_set.sh` ×3, `score_live.py validate` | `Mi`, `Ti` → report | truth = every algorithm at the plan's random points; default and tuned one request per point (gen_plans prints the counts) |
-| **import** | `bin/collmodel --import old.json:old.log ...` | collmodel/3 → /4 | none |
+| **convert** | `tools/convert_legacy.py old.json[:old.log] ... --out M.model` | JSON collmodel/3, /4, /5 → /6 (the only format the tools read) | none |
 
 Rules the tools enforce or assume:
 
@@ -32,7 +32,9 @@ Rules the tools enforce or assume:
   of the same shape are fine; the anchors measure the drift.
 - **`--out` ≠ `--model`.** Each step writes a new file (`M0`, `M1`, ...);
   the next step's `--model` is the previous `--out`. A resumed add needs
-  its unchanged input model and its journal.
+  its unchanged input model and its journal. `Mi+1` includes `Mi` by
+  relative path and sha256: keep the chain together and unchanged, or
+  `--merge` the last one into a self-contained file.
 - **Journal and resume.** Always `--log`. A job that hit its `--deadline`
   or SIGTERM is re-submitted with `--resume` and the same arguments; the
   journal replays what was measured. Settings must not change between

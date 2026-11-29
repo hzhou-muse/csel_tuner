@@ -67,14 +67,18 @@ stages.
   the three builders, file formats, evaluation by replay, and the lessons
   from measurements behind the design.
 - [docs/model_file.md](docs/model_file.md): the model file format
-  (collmodel/6 text, the JSON formats read).
+  (collmodel/7 text and collparam/1; converters for the older formats).
 
 ## Layout
 
 ```
 bin/          collmodel, colltree
-csel_tuner/   Python package: interp, server driver, builders single (v1), multi (v2), tree (v3),
-              catalog (algos), restriction kinds and variants (kinds), stages, model files (model)
+csel_tuner/   Python package, top down: campaign (a collmodel invocation), run_unit (one unit's run:
+              journal, transport, strategies), variant (one collective under one variant), algo_model
+              (one algorithm's data and fit), coll_algo (algorithm identity, catalog), algo_params
+              (param maps), model_file (the file); builders single (v1), multi (v2), tree (v3),
+              server driver, interp, restriction kinds and input variants (kinds), restrict, stages
+tools/        converters of older model files (convert_v6, convert_legacy)
 server/       mpisrv.def, macros/*.def, colls/*.def (benchmark server, MyDef; generates mpisrv.c), gpu.c, Makefile
 launch/       config.sh, sites/*.sh
 replay/       replay of recorded measurements: converter, scripts

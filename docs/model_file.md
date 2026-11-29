@@ -3,115 +3,173 @@
 The model file holds every measurement of a run with its provenance, and the
 fits derived from them; collmodel writes it and adds to it, colltree reads
 it. This document is its format reference; why the file is shaped this way
-(data as the source of truth, units, incremental models) is in
-[design.md](design.md), section 12. The reader and writer are
-`csel_tuner/modelfile.py` (its docstring has the full grammar) and
-`csel_tuner/model.py`.
+(data as the source of truth, variants, incremental models) is in
+[design.md](design.md), sections 12 and 15. The reader and writer are
+`csel_tuner/model_file.py`, the only code that reads or writes it.
 
-## collmodel/6 (the format written)
+## Two headers, one syntax
 
-A model file is a list of units, each one model of one collective measured
-one way (design.md §12.1), named by its **tags**:
+| Header | Holds | In memory |
+|---|---|---|
+| `collmodel/7` | a selection model file: per variant, the performance model of each algorithm (collmodel's output, colltree's input) | `select_variant` |
+| `collparam/1` | a parameter model file: per variant, the measurements of a parameterized algorithm with their parameters and the param map fitted to them (bin/algoparam's output, `collmodel --param-map`'s input; design.md §14) | `param_variant` |
+
+Files of earlier formats convert once (below); a tool given one stops with a
+message naming the converter.
+
+A file is a list of blocks, each one variant of a collective (design.md
+§15): the collective and every condition that defines a performance model,
+its **tags**:
 
 | Tag | Meaning |
 |---|---|
-| `coll` | the collective (`--op`) |
-| `variant` | the input-condition assignment the requests had (`kinds.run_variant`): `inplace` where MPI allows `MPI_IN_PLACE`, `builtin_op`/`commutative` (always 1: mpisrv sums with `MPI_SUM`) for the reductions |
+| `coll` | the collective (`--op`, `--colls`) |
+| `inplace`, `builtin_op`, `commutative` | the input conditions the requests had (`kinds.run_variant`): `inplace` where MPI allows `MPI_IN_PLACE`; `builtin_op`/`commutative` for the reductions (always 1: mpisrv sums with `MPI_SUM`) |
 | `datatype` | mpisrv's element type: `int` for the reductions, `byte` otherwise |
 | `counts` | v-operations only: the blocks' pattern (`--counts`) |
-| `launch` | the launch kind (`--launch`, `--mem`): `host` (host buffers), `gpu` (device buffers with GPU_COLL) or `device` (device buffers without it) |
-| `kind` | `param_map` in a param-map file's units (below); absent in a model's |
-
-It is written as **collmodel/6**, line-oriented text (`*.model`), so grep,
-diff, less and awk read it and a user can annotate it:
+| `launch` | the launch kind (`--launch`): `host` (host buffers), `gpu` (device buffers with GPU_COLL) or `device` (device buffers without it) |
 
 ```
-collmodel/6 created=2026-11-22T10:00:00Z
-@unit coll=allreduce variant={"builtin_op":1,"commutative":1,"inplace":0} datatype=int launch=host
-sizes 1 2 3 4 ...
-domain {"N":[1,8],"ppn":[1,12],"m":[1,67108864]}
-layouts 1x2 1x3 ... 8x12
-conditions inplace not_inplace pof2 ...
-mask 1x2 6144                      # nonzero layout masks
-left_out nb
-fit_version 2
-job 0 {"start":...,"mode":"live",...}
-run {"mode":"create",...}
----- 3fa2c1d09b7e4a55 ----         # an inner selection file, verbatim, named by its hash
+collmodel/7 created=2026-11-28T10:00:00Z
+include base.model sha256=5e8f...          # another model file's variants (below)
+---- tree 3fa2c1d09b7e4a55 ----            # a tuning file, verbatim, named by its hash
 {...}
 ---- end
-@algo binomial
-info {"leaf":null,"restrictions":[],"mask":0,"inner":[]}
-penalty intra 0.0 0.1 ...
-penalty inter -
-curve 2x4 2.181421 2.190931 ...
-meas 2 4 1 4406.8 0 - - 269.7395 269.521 272.277
-pre 1 2 1 0
-@algo circ_graph
-info {"leaf":"MPIR_Allreduce_intra_circ_graph",...}
-params 0 {"chunk_size":65536,"q_len":8}    # parameters set per request, by index
-meas 2 4 262144 812.5 0 p0 - 101.2 100.9 101.4
+@unit coll=allreduce inplace=0 builtin_op=1 commutative=1 datatype=int launch=host
+  layouts 1x2 1x3 ... 8x12
+  domain {"N":[1,8],"ppn":[1,12],"m":[1,67108864]}
+  conditions inplace pof2 hierarchical ...
+  grid 1 2 3 4 ...
+  mask 1x2 6144                            # nonzero layout masks
+  job 0 {"start":...,"end":...,"hosts":[...],"library":"..."}
+  run {"mode":"create","settings":{...},...}
+  @algo binomial
+    info {"leaf":null,"restrictions":[],"inner":[]}
+    penalty intra 0.0 0.1 ...
+    penalty inter -
+    curve 2x4 2.181421 2.190931 ...
+    meas 2 4 1 4406.8 0 - 269.7395 269.521 272.277
+    pre 1 2 1 0
+  @algo circ_graph map=circ_graph@9c1e0b7d4a2f6e13
+    info {...}
+    map {"rule":"circ_graph","version":1,"consts":{...},"hash":"9c1e0b7d4a2f6e13","fit":{...}}
+    ...
+  @algo smp inner=3fa2c1d09b7e4a55
+    ...
+@end
 ```
 
 ### General syntax
 
 - One record per line; fields are separated by runs of blanks. The first
-  word of a line is its kind.
+  word of a line is its kind. Indentation is for reading only: the reader
+  strips it.
 - A blank line, or a line whose first non-blank character is `#`, is
   ignored. A `#` anywhere else is ordinary text: data lines have no
   trailing comments (the `# ...` in the example above are annotations).
-- Names (algorithms, conditions, hashes) never contain blanks; the writer
-  refuses one that does.
+- Names (algorithms, conditions, hashes, parameters) never contain blanks;
+  the writer refuses one that does.
 - Small structured values are one-line JSON. A tag value is a bare word
   where it reads back as the same string, else JSON.
 - Numbers are written as JSON writes them: an integer, or a decimal with a
   point or an exponent (`nan` and `inf` are refused).
 - A layout is `NxPPN`: nodes x ranks per node, e.g. `2x4`.
-- A file is a header, then units; a unit is an `@unit` line, its unit
-  lines, then its `@algo` sections. A gzipped file reads as it is.
+- A file is a header, its `include` lines, then trees and blocks; a block
+  is an `@unit` line, its unit lines, its `@algo` sections, then `@end`. A
+  gzipped file reads as it is.
 
-### Header
+### Header, includes, trees
 
-| Line | Meaning |
-|---|---|
-| `collmodel/6 created=<time>` | the first non-comment line: the format and the UTC time the file was written (ISO 8601) |
+| Line | Syntax | Meaning |
+|---|---|---|
+| header | `collmodel/7 created=<time>` (or `collparam/1 ...`) | the first non-comment line: the format and the UTC time the file was written (ISO 8601); the writer adds comment lines naming the columns of `meas` and `pre` |
+| `include` | `include PATH [sha256=HEX]` | the variants of another file of the same header; only before the first block |
+| tree | `---- tree HASH ----` ... `---- end` | a tuning file, byte for byte: the inner selection of compositional algorithms, or the tree of an auto algorithm. HASH is the first 16 hex digits of its sha256; the reader checks it, so a hand edit cannot detach the algorithms that name it. Between blocks, once per file |
 
-The writer adds two comment lines after it that name the columns of `meas`
-and `pre`.
+`PATH` is relative to the including file (or absolute), a bare word, or a
+JSON string for a path with blanks. `sha256` is the 64 hex digits of the
+included file's bytes; when given, a file that no longer matches is an
+error (it changed after the include was written).
+
+### Loading: includes and merging
+
+**Includes** are read depth-first in their order (an included file's own
+includes first), before the file's own blocks; a cycle is an error, and so
+is a missing file.
+
+**Blocks of one variant merge** (tag key: all the tags), in the order read:
+a later block onto the earlier one (`coll_variant.merge`). So a variant's
+measurements can be split over several runs and files, and a run appends
+its block to a file without rewriting it:
+
+- jobs and runs: appended (one equal to an earlier one is kept once, and
+  the later block's job indices are mapped to it);
+- each algorithm (coll_algo key): its measurements by (N, ppn, m, kind:
+  plain, drift anchor, growth anchor): where the later block has any at a
+  key, they replace all earlier ones there (repeats within a block stay);
+  its prechecks by layout, the later's;
+- curves never merge: the later block's fit is kept when its measurements
+  cover every key of the earlier's (it was fitted on all of them, e.g. the
+  whole variant written again), otherwise the curves are refit from the
+  merged measurements (PCHIP through each layout's medians);
+- layouts and domain: the union; masks: from the merged prechecks.
+
+**No silent merges across files.** The loader reports each block merged
+onto one from another file, and a warning when their jobs ran other MPICH
+libraries (`library`, MPI_Get_library_version); colltree, collmodel and
+algoparam print them on stderr:
+
+```
+merge: bcast datatype=byte launch=host from rerun.model onto the unit of e2e.model
+```
+
+A file included twice (a diamond) merges onto itself, unreported. A last
+block without `@end` (a write cut short) is left out, with a warning.
+
+**Writing.** `model_file.save` writes a whole file; `append` adds one block
+(and the trees the file lacks); `read` gives one file's include lines and
+own blocks, nothing resolved. `collmodel --model X --out Y` writes Y as
+`include X sha256=...` and appends each finished unit (the variant as the
+run left it: X's data and the new measurements, which merges onto X's
+when Y is read). `collmodel --merge Y --out Z` flattens: Z is
+self-contained, one block per variant.
 
 ### Unit lines
 
 | Line | Syntax | Meaning |
 |---|---|---|
-| `@unit` | `@unit KEY=VALUE ...` | starts a unit; its tags (table above), e.g. `coll=bcast variant={} datatype=byte launch=host` |
-| `sizes` | `sizes m ...` | the size grid in bytes, ascending (4 per octave up to the largest size; one rank's block for the collectives with a block per rank). `curve` and `penalty` values are per grid size, in this order |
-| `domain` | `domain {"N":[lo,hi],"ppn":[lo,hi],"m":[lo,hi]}` | the range the model covers: nodes, ranks per node, message size |
+| `@unit` | `@unit KEY=VALUE ...` | starts a block: the variant's tags (table above) |
 | `layouts` | `layouts NxPPN ...` | every allowed layout of the allocation, measured or not (the points colltree fits over) |
-| `conditions` | `conditions NAME ...` | the restrictive conditions of the catalog (e.g. `inplace`, `not_inplace`, `pof2`): bit k of every mask is the k-th name |
-| `mask` | `mask NxPPN BITS` | the conditions true at that layout, from the precheck, as a decimal bit mask over `conditions`; written only where nonzero (a layout without a `mask` line has 0) |
-| `left_out` | `left_out ALG ...` | algorithms left out of the model: unrestricted ones that failed the precheck at some layout (may be empty) |
-| `fit_version` | `fit_version K` | 2: the fit stores each algorithm's penalty; 1 (older): the penalty is refitted on load |
+| `domain` | `domain {"N":[lo,hi],"ppn":[lo,hi],"m":[lo,hi]}` | the range the model covers: nodes, ranks per node, message size |
+| `conditions` | `conditions NAME ...` | the restrictive conditions of the catalog (e.g. `inplace`, `pof2`): bit k of every mask is the k-th name |
+| `grid` | `grid m ...` | the size grid of the fits, ascending (4 per octave up to the largest size; one rank's block for the collectives with a block per rank); `curve` and `penalty` values are per grid size. An algorithm whose fit has another grid has a `grid` line of its own |
+| `mask` | `mask NxPPN BITS` | the conditions true at that layout, from the precheck, as a decimal bit mask over `conditions`; written only where nonzero |
 | `note` | `note TEXT` | free text to the end of the line, one per note (e.g. a precheck finding) |
-| `job` | `job K {json}` | the unit's job K, numbered from 0 in order: one launch of collmodel that measured into the unit (below) |
-| `run` | `run {json}` | one collmodel run on the unit, in order: what it did and how it stopped (below) |
-| verbatim block | `---- HASH ----` ... `---- end` | an inner selection file: the tuning JSON a launch loaded for the inner calls of compositional algorithms, byte for byte. The label is the first 16 hex digits of its sha256; the reader checks it, so a hand edit cannot detach the measurements that name it |
+| `job` | `job K {json}` | the variant's job K, numbered from 0 in order: one launch of collmodel that measured into it (below) |
+| `run` | `run {json}` | one collmodel run on the variant, in order: its settings, what it did and how it stopped (below) |
+
+An algorithm is **left out** (unrestricted, but its latest precheck failed
+at some layout) by its prechecks; the file does not list it.
 
 ### Algorithm lines
 
 An `@algo` line starts an algorithm's section; the lines up to the next
-`@algo` or `@unit` belong to it (the writer writes them in this order; a
-`params` line must come before the `meas` lines that name it):
+`@algo` or `@end` belong to it:
 
 | Line | Syntax | Meaning |
 |---|---|---|
-| `@algo` | `@algo NAME` | the algorithm, by its catalog name (e.g. `binomial`, `nb`, `buffer_swap`) |
-| `info` | `info {json}` | its catalog entry: `leaf` (the CSEL leaf function, or null for `MPIR_<Coll>_intra_<name>`), `restrictions` (condition names), `mask` (their bits), `inner` (the inner calls of a compositional algorithm, `section@comm[k=v]`), `params` (the leaf parameters at the CVAR values it ran with, below), `param_map` (an algorithm measured at a param map, design.md §14: `rule`, its `version`, `consts`, `hash`, and the calibration's `fit` report, not part of the hash; a map of another rule version than the code's is refused). Absent for an algorithm that was only prechecked |
-| `fit_inner` | `fit_inner HASH` | a compositional algorithm: the inner selection file its curves ran under |
+| `@algo` | `@algo KEY` | the algorithm's identity, its coll_algo key (design.md §15): its catalog name (e.g. `binomial`, `nb`, `buffer_swap`, or `auto`: MPICH's selection), then `theta=p:v,...` (the leaf parameters it ran at, values in JSON), `map=RULE@HASH` (measured at a param map), `inner=HASH` (a compositional algorithm: the tree of its inner calls; `inner=auto`: MPICH's built-in selection), `tree=HASH` (auto with a tuning file). An algorithm under another theta, map or inner selection is another algorithm. In a parameter file: the name only |
+| `info` | `info {json}` | its catalog entry: `leaf` (the CSEL leaf function, or null for `MPIR_<Coll>_intra_<name>`), `restrictions` (condition names), `inner` (the inner calls of a compositional algorithm, `section@comm[k=v]`) |
+| `map` | `map {json}` | the param map (`rule`, its `version`, `consts`, `hash`, the calibration's `fit` report, not part of the hash): of `map=` in a selection file, the fit in a parameter file. A map of another rule version than the code's is refused (a parameter file keeps it for `algoparam --refit`) |
+| `params` | `params NAME ...` | a parameter file: the parameters each `meas` line carries, in its columns |
+| `grid` | `grid m ...` | its fit's grid, where it differs from the unit's |
 | `penalty` | `penalty intra\|inter A ...` or `penalty intra\|inter -` | the non-power-of-two penalty a(m) of its layout model, one value per grid size, for single-node (`intra`) or multi-node (`inter`) layouts; `-`: nothing fitted for that class (below) |
 | `curve` | `curve NxPPN V ...` | log2 of the time in µs at every grid size, at one layout where it was sampled: measured sizes exactly, the others interpolated or, where pruned, the cross-layout prediction corrected by the measured residuals |
-| `params` | `params K {json}` | parameter set K of its measurements, `{name: value}`, numbered from 0 in the order of first use; a `meas` line names one with `p<K>` |
-| `meas` | `meas N PPN M WALL JOB FLAGS INNER T ...` | one measurement (columns below) |
+| `meas` | `meas N PPN M WALL JOB FLAGS [P ...] T ...` | one measurement (columns below) |
 | `pre` | `pre N PPN OK JOB [MSG]` | one precheck: whether the forced algorithm ran at the layout (`OK` 1 or 0), the job, and MPICH's error message (the rest of the line) when it did not |
+
+The reader checks that an `@algo` key is the one its lines give (an edited
+`map` line, for one, no longer matches its hash).
 
 The columns of `meas`:
 
@@ -121,67 +179,45 @@ The columns of `meas`:
 | `M` | the message size in bytes (one rank's block for the collectives with a block per rank) |
 | `WALL` | the request's full server-side cost in µs: untimed first call, calibration, warm-up and every timed batch (a replay bills it; a live run bills elapsed time) |
 | `JOB` | the index of the `job` line that measured it |
-| `FLAGS` | `-`, or in this order: `a` a drift anchor (an earlier point measured again), `g` a growth anchor (a fixed point for growth fits), `p<K>` ran with parameter set K (`params` line K). The fit skips `a` and `g` points |
-| `INNER` | a compositional algorithm: the hash of the inner selection it ran under; else `-` |
+| `FLAGS` | `-`, or in this order: `a` a drift anchor (an earlier point measured again), `g` a growth anchor (a fixed point for growth fits). The fit skips `a` and `g` points |
+| `P ...` | a parameter file: the value of each parameter of the `params` line |
 | `T ...` | one value per timed batch: the batch's synchronized latency per call in µs (with `sync=call`, the slowest rank's mean call time; design.md §3.2). The fit takes their median |
-
-A measurement that ran with algorithm parameters set per request (e.g. a
-param map's) records them in a `params` line; a file without `params`
-lines is one whose measurements all ran at the CVAR defaults, and a
-`p<K>` without its `params` line is refused. The `"params"` key in `info`
-is something else: the leaf parameters at the CVAR defaults (below).
 
 ### The JSON of `job` and `run`
 
-A `job` holds the settings that shaped the job's requests and its
-provenance; collmodel writes, among others (older files lack some):
-`start`, `end` (Unix seconds), `mode` (`live` or `replay`), `tool`, `op`,
+A `job` holds the facts of one execution: `start`, `end` (Unix seconds),
+`mode` (`live` or `replay`), `tool`, `hosts`, `library`
+(MPI_Get_library_version), `launch` (`cmd`, `env`), `topology_warnings`,
+`inner_selection` (hash of the tuning file loaded for inner calls),
+`salvage`, `replay`.
+
+A `run` is one collmodel run on the variant (`unit_record`): `mode`
+(`create`, `add`, `import`), `settings` (what shaped its requests: `op`,
 `tags`, `algs`, `exclude_algs`, `mem`, `inplace`, `counts`, `nodes`,
 `ppn_max`, `max_m`, `grid_nodes`, `batches`, `sync`, `seed`, `prune`,
 `probe_m`, `compositional`, `max_stage`, `layouts`, `anchors`, `growth`,
-`base` (hash of the `--model` file it added to), `inner` and
-`inner_selection` (hash of the inner selection file), `hosts`, `library`
-(MPI_Get_library_version), `launch` (`cmd`, `env`), `topology_warnings`.
-`collmodel --resume` refuses a job whose request-shaping settings differ
-from the journal's first job (except fewer algorithms).
-
-A `run` has `mode`: `create` (`algs`, `complete`, `stop`, `node_h`,
-`n_measurements`, `sets`: per restriction set its algorithms, stop,
-layouts, measurements, the builder's settings, estimate and checks;
-`growth_anchors`), `add` (`algs`, `layouts`, `anchors`: the drift check,
-`stop`, ...) or `import` (`from`, `journal`, `meta`), and `jobs`, the
-indices of its jobs.
-
-### Notes
-
-- The unit keeps what its algorithms share (the layouts and their masks,
-  the jobs, the runs, the inner selection files); an `@algo` section keeps
-  what is one algorithm's own (its catalog entry, its fit, its records).
-  These sections are the shape that per-algorithm model files will take.
-- Records keep their order within an algorithm, so a unit converts between
-  the text and the JSON formats unchanged.
-- Measurements are columns instead of JSON objects, so the file is smaller
-  than the JSON.
-- `collmodel --convert old.json --out new.model` converts a JSON model;
-  any load and save does the same.
+`base` (hash of the `--model` file), `inner`, `param_maps`), `stop`,
+`complete`, `node_h`, `n_measurements`, `jobs` (the indices of its jobs),
+and by mode: `create` has `algs` and `sets` (per restriction set its
+algorithms, stop, layouts, measurements, the builder's settings, estimate
+and checks), `add` has `algs`, `layouts`, `anchors` (the drift check),
+either may have `growth_anchors`. The journal (`--log`) keeps every job's
+facts and settings together; `collmodel --resume` refuses a job whose
+request-shaping settings differ from the journal's first job (except fewer
+algorithms).
 
 ## Leaf parameters, inner selections, the fit
 
-An algorithm with `extra_params` in the catalog also has `"params"`, the
-leaf parameters at the values the server ran with: mpisrv's info record
-lists every global int and enum CVAR (`cvar_values`, enums by item name),
-and each non-constant parameter takes `MPIR_CVAR_<COLL>_<cvar_param>`, as
-MPICH's `maint/gen_coll.py` maps them. colltree writes them into the
-leaves, so a tuning file runs an algorithm the way it was measured, also
-under `--env` overrides. A boolean comes out as 0 or 1 (MPI_T reports it as
-an int), which MPICH's JSON parser accepts since csel-json-bool-int. A
-model without `params` (recorded earlier, or replay) gets colltree's
-frozen table of the 2026-10 defaults.
-
-In the JSON formats a measurement is an object: `alg`, `N`, `ppn`, `m`,
-`t_us`, `wall_us`, `job`, and where they apply `"inner": "<hash>"`,
-`"anchor": true`, `"growth": true` and `"params": {name: value}` (the
-columns and flags of `meas`).
+An algorithm with `extra_params` in the catalog is measured at the leaf
+parameters of the values the server ran with: mpisrv's info record lists
+every global int and enum CVAR (`cvar_values`, enums by item name), and
+each non-constant parameter takes `MPIR_CVAR_<COLL>_<cvar_param>`, as
+MPICH's `maint/gen_coll.py` maps them. They are its `theta`; colltree
+writes them into the leaves, so a tuning file runs an algorithm the way it
+was measured, also under `--env` overrides. A boolean comes out as 0 or 1
+(MPI_T reports it as an int). An algorithm without a theta (replay) gets
+colltree's frozen table of the 2026-10 defaults; one measured at a param
+map gets each leaf's parameters from the map (design.md §14).
 
 **The penalty.** An algorithm's model across layouts is a LayoutModel
 (design.md §5) over all its curves:
@@ -199,81 +235,43 @@ much the algorithm loses just above a power of two at size m (0.5: up to
 `inter` (N > 1), by leave-one-out: for each a in a fixed grid (-0.3 to 3),
 each measured layout inside the others' hull is predicted from the others,
 the a with the least error is taken per size, then smoothed by a running
-median over 3 sizes and clipped to [-0.5, 10]. A class has no penalty (`-`,
-JSON `null`) when no such inner layout has p off a power of two. This
-search is the only costly part of the fit, so the file stores a(m) and a
-load builds the LayoutModel from it; a file of fit version 1 (before the
-penalty was stored) refits it on load.
+median over 3 sizes and clipped to [-0.5, 10]. A class has no penalty (`-`)
+when no such inner layout has p off a power of two. This search is the only
+costly part of the fit, so the file stores a(m) and a load builds the
+LayoutModel from it; an algorithm without `penalty` lines has it fitted on
+first use.
 
-collmodel/2 and /3, written by earlier versions, convert with
-`bin/collmodel --import`.
+## Converting older files
 
-## Param-map files
+The tools read only collmodel/7 and collparam/1. Convert older files once:
 
-A param-map file (`bin/algoparam`, design.md §14) is a model file too: one
-unit per collective with the extra tag `kind=param_map`, holding the
-algorithm's entry with its `param_map` and the calibration's measurements
-with their parameters. colltree skips such units; collmodel `--param-map`
-reads them.
-
-## collmodel/5 and /4 (JSON, read only)
-
-**collmodel/5** (JSON, read only) holds the same units:
-
-```json
-{"format": "collmodel/5", "created": "...",
- "units": [{"tags": {"coll": "allreduce", "variant": {"builtin_op": 1, "commutative": 1, "inplace": 0},
-                     "datatype": "int", "launch": "host"},
-            "sizes": [...], ...the rest as in a collmodel/4 file, below, without format, op and mem...}]}
+```sh
+tools/convert_v6.py old.model --out new.model [--params-out maps.model]   # collmodel/6
+tools/convert_legacy.py old.json --out new.model                           # JSON collmodel/5 or /4
+tools/convert_legacy.py bcast_s1.json:s1.log bcast_s2.json:s2.log \
+    --inner-selection bcast_tuning_s1.json --out bcast.model               # collmodel/3 with journals
 ```
 
-A unit is self-contained (its jobs, inner files and runs are its own), so
-units copy between files unchanged: a collmodel run puts its unit into
-`--out` and keeps the file's other units (adding those of `--model` it
-lacks, so adding to a model keeps its other units), `collmodel --merge` combines
-files, `collmodel --model` and `colltree --unit` select units by their tags.
-A collmodel/4 file reads as one unit; new tags get defaults (a unit written
-before a tag existed has its default value).
+**collmodel/6** (the text format before this one: flat `@algo NAME`
+sections, a nested `variant={...}` tag, per-measurement inner hashes and
+`params` lines; the reader is `tools/v6.py`). The converter flattens its
+includes (collmodel/6's rule: a later unit replaces an earlier one with the
+same tags as a whole), flattens the tags, turns an algorithm's leaf
+parameters and param map into its key, splits an algorithm measured under
+several inner selections into one algorithm per selection (each curve goes
+to the selection of the latest measurement at its layout), and writes the
+param-map units (tags `kind=param_map`, algoparam's output before
+collparam/1) to `--params-out`. Curves stay as they were.
 
-**collmodel/4** (JSON, read only), one unit per file. Its fields are the unit's
-fields in every format:
+**collmodel/5, /4, /3** (JSON). The units of all inputs go into one file (a
+unit in two inputs must be the same). A collmodel/4 file is one unit; its
+tags come from its `op`, its `mem`, and `inplace` and `counts` from its last
+job that records them. A collmodel/3 file (stage 1, then stage 2;
+consecutive files build one unit) needs the journal of its run, and a
+stage-2 file the stage-1 tuning file it ran with. colltree builds the same
+tuning file from the converted file as from the old one
+(tests/test_convert.py).
 
-```json
-{"format": "collmodel/4", "op": "bcast", "sizes": [...], "domain": {...}, "layouts": [[1, 2], ...],
- "conditions": ["inplace", ...], "algorithms": {"binomial": {"leaf": "...", "restrictions": [], "mask": 0,
-                                                              "inner": []}, ...},
- "layout_masks": [[1, 2, 2048], ...], "left_out": ["nb"],
- "data": {"jobs": [{...}], "measurements": [{"alg": "binomial", "N": 2, "ppn": 4, "m": 1024,
-                                             "t_us": [...], "wall_us": ..., "job": 0}, ...],
-          "prechecks": [{"alg": ..., "N": ..., "ppn": ..., "ok": true, "msg": "", "job": 0}, ...],
-          "inner_files": {"<hash>": "<tuning file text>"}},
- "fit": {"version": 2, "inner": {"smp": "<hash>"},
-         "curves": {"binomial": [{"N": 2, "ppn": 4, "log2_t": [...]}, ...], ...},
-         "penalty": {"binomial": {"intra": [...], "inter": null}, ...}},
- "runs": [{"mode": "create" | "add" | "import", "jobs": [...], "stop": ..., "node_h": ..., ...}]}
-```
-
-`"mem"` is the buffers' memory kind, `host` (also when the field is
-absent) or `device`.
-
-## collmodel/1 (one algorithm)
-
-`collmodel --alg` (builder v1) writes one algorithm's model as JSON:
-
-**collmodel/1** (one algorithm):
-
-```json
-{"format": "collmodel/1", "inputs": ["N", "ppn", "m"], "output": "t_us", "what": "bcast-latency",
- "alg": "binomial",
- "model": {"type": "layout-grid-pof2", "sizes": [1, 2, 3, ...],
-           "layouts": [{"N": 2, "ppn": 1, "log2_t": [...]}, ...],
-           "penalty": {"form": "1 + a*s", "a_intra": [...], "a_inter": [...]}},
- "domain": {"N": [1, 32], "ppn": [1, 96], "m": [1, 67108864]},
- "jumps": [{"N": 2, "ppn": 1, "lo": ..., "hi": ..., "ratio": ...}, ...],
- "meta": {"created": "...", "tool": "collmodel 0.1", "launch": {...}, "library": "...",
-          "n_measurements": ..., "n_layouts": ..., "node_h": ..., "stop": "plateau",
-          "estimate": {"med": ..., "p90": ...}, "checks": [...]}}
-```
-
-`log2_t` is the measured layout's curve on the size grid; prediction at
-other layouts follows design.md §5 (`LayoutModel.from_json`).
+**collmodel/1** (one algorithm, the output of `collmodel --alg` before
+version 0.5) is no longer written or read: `--alg` is now `--algs` with one
+algorithm, a variant with one model.
