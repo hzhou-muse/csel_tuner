@@ -2,7 +2,8 @@
 
 How to build the benchmark server, describe a site, measure a cluster,
 and load the resulting tuning file into MPICH. For how it works, see
-[design.md](design.md).
+[design.md](design.md); for a whole campaign, from a new system to a
+released tuning file, see [csel_campaign.md](csel_campaign.md).
 
 ## 1. Requirements
 

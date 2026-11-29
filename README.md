@@ -56,6 +56,10 @@ stages.
 
 ## Documentation
 
+- [docs/csel_campaign.md](docs/csel_campaign.md): a tuning campaign end to
+  end: how its files are organized on a system, which program makes and
+  which uses each artifact, and a worked example from a new system to a
+  released tuning file.
 - [docs/usage.md](docs/usage.md): building, site configuration, running,
   options, loading the tuning file, replay, troubleshooting.
 - [skills/csel-tuner-batch](skills/csel-tuner-batch/SKILL.md): batch
@@ -83,7 +87,7 @@ server/       mpisrv.def, macros/*.def, colls/*.def (benchmark server, MyDef; ge
 launch/       config.sh, sites/*.sh
 replay/       replay of recorded measurements: converter, scripts
 groundtruth/  batch-mode plans, runner, checks
-docs/         design.md, usage.md, model_file.md
+docs/         csel_campaign.md, design.md, usage.md, model_file.md
 skills/       csel-tuner-batch: batch strategies and kit templates, as a Claude Code skill
 tests/        quick checks
 ```
