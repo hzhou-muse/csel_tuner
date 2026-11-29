@@ -44,18 +44,18 @@ def test_merge():
         a.data.add_meas(0, 2, 4, m, [t_of(m)], 1.0)
         a.data.add_meas(0, 2, 4, m, [t_of(m)], 1.0)            # repeats within a block stay
     a.data.add_meas(0, 2, 4, 8, [t_of(8)], 1.0, growth=True)
-    a.data.add_pre(0, 2, 4, True)
-    a.data.add_pre(0, 4, 4, False, "no")
+    a.data.add_precheck(0, 2, 4, True)
+    a.data.add_precheck(0, 4, 4, False, "no")
     a.fit = algo_fit.refit(a.data, SIZES)
     b.data.add_meas(1, 2, 4, 8, [t_of(8) * 2], 1.0)
     b.data.add_meas(1, 4, 4, 8, [t_of(8, 4)], 1.0)
-    b.data.add_pre(1, 4, 4, True)
+    b.data.add_precheck(1, 4, 4, True)
     a.merge(b, {1: 4})
     at8 = [r for r in a.data.meas if (r["N"], r["ppn"], r["m"]) == (2, 4, 8)]
     assert len(at8) == 2 and {r.get("growth", False) for r in at8} == {True, False}
     assert [r["t_us"] for r in at8 if not r.get("growth")] == [[t_of(8) * 2]]
     assert sum(1 for r in a.data.meas if (r["N"], r["ppn"], r["m"]) == (2, 4, 4)) == 2
-    assert a.data.last_prechecks() == {(2, 4): True, (4, 4): True} and len(a.data.pre) == 2
+    assert a.data.last_prechecks() == {(2, 4): True, (4, 4): True} and len(a.data.precheck) == 2
     assert {r["job"] for r in a.data.meas if r["N"] == 4} == {4}
     # the curves were refit from the merged measurements: (2, 4) moved at m=8
     assert a.fit.layouts() == [(2, 4), (4, 4)]
@@ -70,12 +70,12 @@ def test_left_out():
     bits = ["hierarchical"]
     x = algo_model(coll_algo(catalog_entry("bcast", "binomial", {})))
     assert not x.left_out(bits, {})
-    x.data.add_pre(0, 1, 2, False)
+    x.data.add_precheck(0, 1, 2, False)
     assert x.left_out(bits, {})             # unrestricted: any failure
-    x.data.add_pre(1, 1, 2, True)           # the latest precheck counts
+    x.data.add_precheck(1, 1, 2, True)           # the latest precheck counts
     assert not x.left_out(bits, {})
     y = algo_model(coll_algo(catalog_entry("bcast", "smp", {"restrictions": "hierarchical"})))
-    y.data.add_pre(0, 1, 2, False)
+    y.data.add_precheck(0, 1, 2, False)
     assert not y.left_out(bits, {(1, 2): 0})    # expected: its restriction does not hold there
     assert y.left_out(bits, {(1, 2): 1})        # unexpected: it holds, and the algorithm failed
 

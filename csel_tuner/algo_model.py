@@ -2,7 +2,7 @@
 
     x = algo_model(coll_algo(entry))                   # empty: no data, no fit
     x.data.add_meas(job, 2, 4, 1024, t_us, wall_us)    # a measurement (N=2, ppn=4, m=1024)
-    x.data.add_pre(job, 2, 4, True)                    # a precheck
+    x.data.add_precheck(job, 2, 4, True)               # a precheck
     x.fit = algo_fit.refit(x.data, sizes)              # curves through the measurements
     x.predict(8, 96)                                   # log2 T at every size of x.fit.sizes
     x.merge(later)                                     # later measurements replace earlier ones, then refit
@@ -12,7 +12,7 @@ section 15): algo (the coll_algo; key() is its key in the variant), data and fit
 either empty.
 algo_model: for selection, the algorithm's time; its theta is part of algo; fit = algo_fit
 algo_param_model: for a parameter model file; each measurement carries its parameters; fit = param_map
-algo_data: the records: meas (measurements) and pre (prechecks)
+algo_data: the records: meas (measurements) and precheck (prechecks)
     - merge(): measurements by the model's meas_key; a later block replaces all earlier ones at a
       key, prechecks by layout
 algo_fit: curves {layout: log2 T on its size grid} and the penalty -> single.LayoutModel
@@ -124,12 +124,12 @@ def record_kind(r):
 
 class algo_data:
     """The records of one algorithm: meas [{"N", "ppn", "m", "t_us", "wall_us", "job", "anchor"?,
-    "growth"?, "params"?}] and pre [{"N", "ppn", "ok", "msg", "job"}], each in its order. "job" is
+    "growth"?, "params"?}] and precheck [{"N", "ppn", "ok", "msg", "job"}], each in its order. "job" is
     an index into the variant's jobs."""
 
-    def __init__(self, meas=None, pre=None):
+    def __init__(self, meas=None, precheck=None):
         self.meas = list(meas or [])
-        self.pre = list(pre or [])
+        self.precheck = list(precheck or [])
 
     def add_meas(self, job, n, ppn, m, t_us, wall_us, anchor=False, growth=False, params=None):
         """anchor: a drift anchor (an earlier job's point remeasured); growth: a growth anchor (a
@@ -145,10 +145,10 @@ class algo_data:
         self.meas.append(rec)
         return rec
 
-    def add_pre(self, job, n, ppn, ok, msg=""):
+    def add_precheck(self, job, n, ppn, ok, msg=""):
         msg = " ".join(str(msg).split())        # one line, for the model file
         rec = {"N": n, "ppn": ppn, "ok": bool(ok), "msg": msg, "job": job}
-        self.pre.append(rec)
+        self.precheck.append(rec)
         return rec
 
     def plain(self, lay=None):
@@ -171,7 +171,7 @@ class algo_data:
 
     def last_prechecks(self):
         """{layout: ok} of the latest precheck at each layout."""
-        return {(p["N"], p["ppn"]): p["ok"] for p in self.pre}
+        return {(p["N"], p["ppn"]): p["ok"] for p in self.precheck}
 
     def prechecked(self, lay):
         return tuple(lay) in self.last_prechecks()
@@ -184,12 +184,12 @@ class algo_data:
         moved = [dict(r, job=jm(r["job"])) for r in later.meas]
         drop = {key(r) for r in moved}
         self.meas = [r for r in self.meas if key(r) not in drop] + moved
-        moved = [dict(r, job=jm(r["job"])) for r in later.pre]
+        moved = [dict(r, job=jm(r["job"])) for r in later.precheck]
         drop = {(r["N"], r["ppn"]) for r in moved}
-        self.pre = [r for r in self.pre if (r["N"], r["ppn"]) not in drop] + moved
+        self.precheck = [r for r in self.precheck if (r["N"], r["ppn"]) not in drop] + moved
 
     def jobs(self):
-        return {r["job"] for r in self.meas + self.pre}
+        return {r["job"] for r in self.meas + self.precheck}
 
 
 class algo_fit:

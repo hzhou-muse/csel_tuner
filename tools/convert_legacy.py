@@ -116,18 +116,18 @@ def import_v3(model, path, d, log, inner_selection):
             alg = req_alg(req, op)
             n, q = req["p"] // req["ppn"], req["ppn"]
             if req.get("probe"):
-                algo(alg).data.add_pre(job, n, q, rep["status"] == "ok", rep.get("msg", ""))
+                algo(alg).data.add_precheck(job, n, q, rep["status"] == "ok", rep.get("msg", ""))
             elif rep.get("status") == "ok" and alg != "auto":
                 algo(alg).data.add_meas(job, n, q, req["m"], rep["t_us"], rep["wall_us"],
                                         anchor=req.get("tag") == "anchor", growth=req.get("tag") == "growth")
     else:
         print(f"{path}: no journal; the model has its curves but no measurements", file=sys.stderr)
         model.add_job(dict({"imported_from": path}, **job_of_inner))
-    if not any(p["job"] >= base for _, p in model.records("pre")):
+    if not any(p["job"] >= base for _, p in model.records("precheck")):
         for n, q, ok in d.get("feasible", []):
             for name in d["algorithms"]:
                 if name != "auto":
-                    algo(name).data.add_pre(base, n, q, name in ok, "")
+                    algo(name).data.add_precheck(base, n, q, name in ok, "")
     # curves: each (algorithm, layout) from the set of the layout's own mask, else set 0 (as
     # collmodel's store_curves); a stage-2 set's "auto" (the stage-1 file's choice) is not an algorithm
     pick = {}

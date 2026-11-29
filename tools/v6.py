@@ -575,7 +575,7 @@ def variant_from_v6(d, path=""):
                 x.data.meas.append({k: val for k, val in r.items() if k not in ("alg", "inner")})
         for r in data["prechecks"]:
             if r["alg"] == name:
-                primary.data.pre.append({k: val for k, val in r.items() if k != "alg"})
+                primary.data.precheck.append({k: val for k, val in r.items() if k != "alg"})
         if fit["curves"].get(name):
             # a curve belongs to the inner selection of the latest measurement at its layout, else fit_inner's
             at = {}
@@ -630,7 +630,7 @@ def variant_to_v6(v):
                                  % (tag_str(v.tags), name, inner_of[h].key(), x.key()))
             inner_of[h] = x
             meas += [dict(r, alg=name, **({"inner": h} if h else {})) for r in x.data.meas]
-            pre += [dict(r, alg=name) for r in x.data.pre]
+            pre += [dict(r, alg=name) for r in x.data.precheck]
         if name in fitted:
             f = fitted[name].fit
             last = [x for x in xs if x.has_fit][-1]

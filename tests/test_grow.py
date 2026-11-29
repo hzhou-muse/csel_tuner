@@ -165,7 +165,7 @@ def test_growth_beyond_the_model():
                 assert np.array_equal(curves(a)[alg][lay], curves(b)[alg][lay])
         far = {(x["alg"], x["N"]) for x in measurements(b) if x.get("growth") and x["N"] == 32}
         assert ("binomial", 32) in far and ("release_gather", 32) not in far     # single-node only: its precheck fails
-        assert any(p["N"] == 32 for p in b.current("binomial").data.pre)
+        assert any(p["N"] == 32 for p in b.current("binomial").data.precheck)
         run("--model", g, *common, "--growth-anchors", "--growth-n", "32", "--growth-sizes", "1k,4k,16k",
             "--replay-nodes", "32", "--out", g2)
         assert load(g2).runs[-1]["growth_anchors"]["measured"] == 0

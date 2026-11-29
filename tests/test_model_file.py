@@ -38,8 +38,8 @@ def unit():
     m.notes = ["N=2 ppn=4: conditions pof2 not decided, taken as false", ""]
     j0 = m.add_job({"start": 1.5, "mode": "live", "hosts": ["a b"]})
     j1 = m.add_job({"start": 2.5})
-    nb.data.add_pre(j0, 1, 2, False, "  Algorithm selected\nis not supported ")
-    ring.data.add_pre(j0, 1, 2, True)
+    nb.data.add_precheck(j0, 1, 2, False, "  Algorithm selected\nis not supported ")
+    ring.data.add_precheck(j0, 1, 2, True)
     ring.data.add_meas(j0, 1, 2, 1, [1.25, 1.5, 270], 10.0)["t_us"][2] = 270     # an int (older JSON) stays one
     smp.data.add_meas(j0, 2, 4, 4, [3.0], 12.5)
     cg.data.add_meas(j0, 2, 4, 2, [2.0], 1.0)
@@ -68,7 +68,7 @@ def test_roundtrip():
     assert [x.key() for x in back.models.values()] == [x.key() for x in m.models.values()]
     assert "  @algo circ_graph theta=chunk_size:65536,q_len:8\n" in text and "  @algo smp inner=" in text
     assert "\n---- tree " in text and text.count("---- tree ") == 1
-    assert [p["msg"] for p in named(back, "nb").data.pre] == ["Algorithm selected is not supported"]
+    assert [p["msg"] for p in named(back, "nb").data.precheck] == ["Algorithm selected is not supported"]
     r = named(back, "ring").data.meas[0]
     assert r["t_us"] == [1.25, 1.5, 270] and isinstance(r["t_us"][2], int)
     assert back.current("smp").algo.inner.tree == INNER and back.left_out() == ["nb"]
@@ -145,9 +145,9 @@ def test_sections():
     x = roundtrip(head + no_fit + tail).current("ring")
     assert x.fit is None and len(x.data.meas) == 3
     x = roundtrip(head + no_data + tail).current("ring")
-    assert x.has_fit and not x.data.meas and not x.data.pre
+    assert x.has_fit and not x.data.meas and not x.data.precheck
     # each line in its own section, each section once
-    fails(head + ring.replace("      pre ", "      @fit\n      pre ") + tail, "@fit twice")
+    fails(head + ring.replace("      precheck ", "      @fit\n      precheck ") + tail, "@fit twice")
     fails(head + no_fit.replace("    @data\n", "") + tail, "meas line in @algo (it belongs in @data)")
     fails(head + ring.replace("    @data\n", "") + tail, "meas line in @fit (it belongs in @data)")
     fails(head + no_fit + tail.replace("    @fit\n", "    @fit x\n", 1), "@fit takes nothing")
