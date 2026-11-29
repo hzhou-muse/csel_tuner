@@ -1,5 +1,3 @@
-"""The circ_graph param rule (csel_tuner/param_circ_graph.py): its values, pinned for its version,
-and its calibration fit on synthetic rows."""
 import os
 import sys
 
@@ -59,7 +57,6 @@ ROWS = {(1, 4): [16 * K, 64 * K, 4 * M], (2, 1): [16 * K, 64 * K, 4 * M], (2, 4)
 
 
 def synth_t(pm, n, q, m, c):
-    """A time whose best chunk is the rule's (a V in log2 chunk around it)."""
     best = pm.theta(n * q, m)["chunk_size"]
     best = m if best == 0 or best >= m else best
     e = m if c == 0 or c >= m else c

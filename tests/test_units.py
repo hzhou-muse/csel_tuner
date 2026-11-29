@@ -1,6 +1,3 @@
-"""Model files of several units: tags, selection, the round trip, JSON files refused (they convert
-with tools/convert_legacy.py, test_convert.py), put() replacing by tags, collmodel --merge, and the
-fit cache (the stored penalty)."""
 import json
 import os
 import subprocess
@@ -71,8 +68,6 @@ def test_file():
 
 
 def test_fit_cache():
-    """The penalty a(m) is stored: a loaded model predicts as the fresh fit did, without fit_a; a
-    changed curve drops it; a file of fit version 1 (no penalty) refits on load."""
     from csel_tuner import single
     sizes = [1, 2, 4, 8]
     lays = [(1, p) for p in (2, 3, 4, 6, 8, 12, 16)]
@@ -116,8 +111,6 @@ def test_merge():
 
 
 def test_carry_model_units():
-    """collmodel --model A --out B: B includes A and holds the run's unit and its own (which merge
-onto A's)."""
     from csel_tuner import run_unit
     with tempfile.TemporaryDirectory() as tmp:
         a, b = os.path.join(tmp, "a.model"), os.path.join(tmp, "b.model")

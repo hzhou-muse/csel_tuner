@@ -1,8 +1,3 @@
-"""include in collmodel/7: paths relative to the including file, nested includes depth-first, a
-cycle or a changed file (sha256) refused; a later block of a variant merges onto the earlier one
-(later measurements win at their key), each merge reported (with a warning where the MPICH
-libraries differ); saving keeps the include lines and the file's own blocks; collmodel --model
-writes an include, --merge flattens; colltree and algoparam report the merges."""
 import hashlib
 import io
 import os
@@ -43,8 +38,6 @@ def inc(path, sha=None):
 
 
 def test_resolve_and_merge():
-    """top includes sub/mid (which includes deep/base, relative to sub/) and other; other's bcast
-    merges onto mid's, which merges onto base's; top's own scan onto base's."""
     with tempfile.TemporaryDirectory() as tmp:
         base, mid, other, top = (os.path.join(tmp, x) for x in
                                  ("sub/deep/base.model", "sub/mid.model", "other.model", "top.model"))
@@ -109,8 +102,6 @@ def test_errors():
 
 
 def test_save_keeps_includes():
-    """Read and saved again, a file keeps its includes and its own blocks; a path with blanks
-    round-trips; saved elsewhere, its includes are rebased; a flattened file is self-contained."""
     with tempfile.TemporaryDirectory() as tmp:
         base, top = os.path.join(tmp, "my base.model"), os.path.join(tmp, "top.model")
         write(base, [unit("bcast"), unit("allreduce")])
@@ -134,8 +125,6 @@ def test_save_keeps_includes():
 
 
 def test_collmodel_model_and_merge():
-    """--model X --out Y: Y includes X (relative path, sha256) and the run's units are appended;
-    --merge flattens; collmodel reports the merges of the files it reads."""
     from csel_tuner import run_unit
     with tempfile.TemporaryDirectory() as tmp:
         x, y, flat = os.path.join(tmp, "runs/x.model"), os.path.join(tmp, "y.model"), os.path.join(tmp, "flat.model")
@@ -162,7 +151,6 @@ def test_collmodel_model_and_merge():
 
 
 def test_tools_report():
-    """colltree and algoparam print one line per merged block."""
     from test_gpu import colltree, host_model
     with tempfile.TemporaryDirectory() as tmp:
         x, y, t = (os.path.join(tmp, n) for n in ("x.model", "y.model", "t.json"))

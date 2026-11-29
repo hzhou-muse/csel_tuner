@@ -1,15 +1,3 @@
-"""Driver for the benchmark server (server/mpisrv): start it, send requests, read replies.
-
-    with Server(nprocs=8, env={"MPIR_CVAR_NUM_CLIQUES": "2"}) as s:
-        s.info()
-        r = s.measure(op="allreduce", m=65536, p=8, ppn=4)
-        r["t_us"], r["wall_us"]
-
-Every request and reply is appended to a JSONL log (`log=`), so a session
-can be replayed in the simulator. A request that gets no reply within
-`timeout` seconds kills the server and raises Timeout (a ServerError that
-keeps the batch's earlier replies); `restart()` starts a fresh one.
-"""
 import json
 import os
 import selectors
@@ -27,16 +15,12 @@ class ServerError(RuntimeError):
 
 
 class Timeout(ServerError):
-    """No reply within the timeout (the server is killed). replies: those of the
-    batch that came before, in order; the request after them got none."""
     def __init__(self, msg, replies=()):
         super().__init__(msg)
         self.replies = list(replies)
 
 
 def warmup_sizes(max_m, step=4):
-    """No size 0: the models never measure it, and on device buffers MPICH's default
-    allreduce crashes on count 0 (circ_graph's zero-size copy leaves its request unset)."""
     sizes, m = [], 1
     while m <= max_m:
         sizes.append(m)
@@ -47,10 +31,6 @@ def warmup_sizes(max_m, step=4):
 class Server:
     def __init__(self, nprocs=2, env=None, bind=("-bind-to", "core"), launcher=None,
                  max_m=1 << 24, timeout=120, log=None, warmup=("pingpong",), server=SERVER, args=()):
-        """launcher: full command prefix (e.g. ["srun", "--input=0", ...]);
-        default is the local mpiexec with -n nprocs and `bind`. server: the
-        mpisrv binary; args: its options after max-m (e.g. ["--mem", "device"]).
-        warmup: ops to sweep over a coarse size grid right after start."""
         self.cmd = (list(launcher) if launcher else [MPIEXEC, "-n", str(nprocs), *bind]) + \
             [server, str(max_m), *args]
         self.env = dict(os.environ, **(env or {}))
@@ -81,10 +61,6 @@ class Server:
         return self.request_many([req])[0]
 
     def readline(self, timeout, what):
-        """One reply line from the server's stdout. Reads the raw descriptor
-        into our own buffer, so replies that arrive together are never stuck
-        in a buffer select() cannot see. Lines that are not JSON (launcher
-        noise) are skipped."""
         fd = self.p.stdout.fileno()
         deadline = time.time() + timeout
         while True:
@@ -105,8 +81,6 @@ class Server:
             self.buf += chunk
 
     def request_many(self, reqs):
-        """Send several requests at once, then read their replies in order:
-        one driver round trip for the batch."""
         lines = [" ".join(f"{k}={v}" for k, v in r.items() if v is not None) for r in reqs]
         if self.p.poll() is not None:
             raise ServerError(f"server exited with {self.p.returncode}")
@@ -151,7 +125,6 @@ class Server:
         return rep
 
     def warmup(self, op, **layout):
-        """One pass of `op` over a coarse size grid; not counted as cost."""
         coll = self.world.get("colls", {}).get(op)
         if coll is None:    # a server without "colls" in its info record
             coll = {"elem": 1 if op == "bcast" else 4}
@@ -168,9 +141,6 @@ class Server:
             self.p.wait()
 
     def close(self, wait=30):
-        """Ask the server to quit (it first answers the requests already
-        sent) and wait up to `wait` seconds; kill it after that. A clean exit
-        lets MPI remove its shared-memory files; a kill leaves them."""
         if self.p.poll() is None:
             try:
                 self.p.stdin.write("op=quit\n")

@@ -1,20 +1,3 @@
-"""Replay data and scoring shared by replay_v1/v2/v3.py.
-
-Replay runs the builders against recorded measurements instead of a live
-cluster. The data is a dense grid of one collective (bcast) recorded with
-the batch-mode tools (groundtruth/) and converted by make_data.py; see
-README.md in this directory. Two files in replay/data:
-
-- sessions.csv.gz: per (alg, N, ppn, m, session) the median per-call time
-  of the request's batches (t, us) and the request's wall time (wall_us, the
-  cost of measuring it). A replayed measurement draws one session.
-- gt.csv.gz: the ground truth, per (alg, N, ppn, p, m) the median over all
-  batches of all sessions (t), with n_sess, noise and wall_us.
-
-The algorithms are those in the data; "auto" (MPICH's own selection, if
-recorded) is used only as a reference. The allocation's node count, which
-a measurement's cost is multiplied by, is the largest N in the data.
-"""
 import os
 import zlib
 
@@ -47,7 +30,6 @@ def _need():
 
 
 def _header():
-    """(algorithms, nodes) from the ground truth, or defaults without data."""
     if not have_data():
         return [], None
     g = pd.read_csv(GT_FILE, usecols=["alg", "N"])
@@ -62,11 +44,6 @@ for _a in ALGS:
 
 
 def replay_one(sessions, seed, alg, n, ppn, m, k, noise=0.01):
-    """The k-th replayed measurement of (alg, n, ppn, m): a recorded session
-    and multiplicative noise exp(N(0, noise)), drawn from a generator seeded
-    by (seed, the request, k). It does not depend on what else was measured
-    or in which order, so a run cut and resumed replays the same values as
-    an uninterrupted one. Returns (t_us, wall_us)."""
     rng = np.random.default_rng([seed, zlib.crc32(("%s %d %d %d" % (alg, n, ppn, m)).encode()), k])
     rows = sessions[(alg, n, ppn, m)]
     t, wall = rows[rng.integers(len(rows))]
@@ -79,25 +56,21 @@ def results_path(name):
 
 
 def load_gt():
-    """Ground truth: one row per (alg, N, ppn, m) with t (us)."""
     _need()
     return pd.read_csv(GT_FILE)
 
 
 def load_sessions():
-    """{(alg, N, ppn, m): array of (t, wall_us) rows, one per session}."""
     _need()
     s = pd.read_csv(SESSIONS_FILE)
     return {k: v[["t", "wall_us"]].to_numpy() for k, v in s.groupby(["alg", "N", "ppn", "m"])}
 
 
 def table(gt):
-    """Wide table: index (N, ppn, p, m), one column of T per algorithm."""
     return gt.pivot_table(index=["N", "ppn", "p", "m"], columns="alg", values="t")
 
 
 def regret(w, sel):
-    """Per-point regret of a selection (algorithm names in w's row order)."""
     t = w[FIXED].to_numpy()[np.arange(len(w)), [FIXED.index(a) for a in sel]]
     return pd.Series(np.asarray(t) / w[FIXED].min(axis=1).to_numpy(), index=w.index)
 
@@ -110,17 +83,12 @@ def score(w, r, name):
 
 
 def sel_oracle(w, keys):
-    """Best algorithm per group of `keys` (index level names): the one with the
-    smallest summed log regret over the group."""
     lr = np.log(w[FIXED].div(w[FIXED].min(axis=1), axis=0))
     pick = lr.groupby(level=keys).sum().idxmin(axis=1)
     return pick.reindex(pd.MultiIndex.from_frame(w.index.to_frame()[keys])).to_numpy()
 
 
 def profiles(w):
-    """name -> per-point regret of the reference selections (no sampling):
-    MPICH's default auto (if recorded), the best single algorithm, the best
-    selection keyed on (comm_size, message size), and the oracle."""
     lr = np.log(w[FIXED].div(w[FIXED].min(axis=1), axis=0))
     single = lr.sum().idxmin()
     out = {}

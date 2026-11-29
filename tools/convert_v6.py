@@ -1,22 +1,4 @@
 #!/usr/bin/env python3
-"""Convert collmodel/6 model files to collmodel/7, their param-map units to a collparam/1 file.
-
-    tools/convert_v6.py OLD.model... --out NEW.model [--params-out MAPS.model]
-
-Each OLD is read with its includes resolved (collmodel/6's rule: a later unit replaces an earlier
-one with the same tags as a whole), so NEW is self-contained. What changes (docs/model_file.md,
-"Converting collmodel/6"):
-    - the tags are flat (the input conditions beside coll, launch, datatype, counts);
-    - an algorithm measured under several inner selections becomes one algorithm (a coll_algo) per
-      selection, each with its records and the curves at the layouts it measured last;
-    - the leaf parameters an algorithm ran with (info "params") and its param map become its key
-      (theta=..., map=rule@hash, the map's hash now of its rule, version and constants);
-    - a param-map unit (tags kind=param_map) goes to MAPS.model, collparam/1: its measurements with
-      their parameters, its map as the fit; without --params-out such a unit is an error;
-    - the curves stay as they were; left_out is derived from the prechecks.
-A unit given twice with the same content is written once; with other content, both blocks are
-written and the later merges onto the earlier when the file is read (collmodel/7's rule).
-"""
 import argparse
 import json
 import os
@@ -32,7 +14,6 @@ from csel_tuner.variant import param_variant, tag_str  # noqa: E402
 
 
 def convert(paths):
-    """([select_variant], [param_variant]) of the inputs, in order, identical units once."""
     sel, par, seen = [], [], {}
     for path in paths:
         fmt = model_file.format_of(path)
@@ -58,7 +39,7 @@ def convert(paths):
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(description='Convert collmodel/6 model files to collmodel/7 and collparam/1 (docs/model_file.md).')
     ap.add_argument("inputs", nargs="+", metavar="OLD", help="collmodel/6 files")
     ap.add_argument("--out", required=True, help="the collmodel/7 file to write")
     ap.add_argument("--params-out", metavar="MAPS", help="the collparam/1 file for the param-map units")

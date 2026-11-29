@@ -1,6 +1,3 @@
-"""bin/collmodel --model: adding an algorithm and layouts to a model
-(docs/design.md, section 12), on recorded data. Needs pandas and replay data
-(replay/README.md); skipped without data."""
 import json
 import os
 import subprocess
@@ -28,7 +25,6 @@ def run(*args, check=True):
 
 
 def true_regret(path):
-    """Geomean ground-truth regret of the model's per-point selection over the whole recording."""
     sys.path.insert(0, os.path.join(REPO, "replay"))
     from common import FIXED, load_gt, table
     w = table(load_gt()).droplevel("p")
@@ -44,8 +40,6 @@ def true_regret(path):
 
 
 def test_add_algorithm_matches_one_shot():
-    """Four algorithms, then circ_graph added: about the regret of building all
-    five at once, for the cost of the new measurements only."""
     if not have_data():
         print("skipped: no replay data (replay/README.md)")
         return
@@ -76,8 +70,6 @@ def test_add_algorithm_matches_one_shot():
 
 
 def test_add_layouts_and_resume():
-    """--layouts measures every algorithm at new layouts; an add cut short
-    resumes from its journal to the same model; --out must differ from --model."""
     if not have_data():
         print("skipped: no replay data (replay/README.md)")
         return

@@ -1,17 +1,3 @@
-"""Replay builder v3 (csel_tuner/tree.py) on recorded data: decision trees from v2 models.
-
-    python3 replay/replay_v3.py [--seeds 3]  -> replay/results/v3.md, replay/results/v3_runs.csv,
-                                                replay/results/v3_bcast_seed0_<features>.json
-
-Needs replay/data (README.md). Per seed: build the v2 model on replay
-(replay_v2, default settings), predict every algorithm at every recorded
-(layout, size) point, fit regret trees on two feature sets, prune to
-several tolerances, and score each tree's choices against the ground truth
-(regret = T(chosen) / T(fastest)). Feature sets: "csel" = comm_size,
-avg_msg_size, pof2 (today's CSEL); "node-aware" = also num_nodes and ppn
-(assumed future CSEL conditions). The model's own per-point selection is
-the reference a tree can at best match.
-"""
 import argparse
 import json
 import os
@@ -52,7 +38,6 @@ def grid(model, layouts, sizes):
 
 
 def regret_of(choice, w):
-    """Ground-truth regret of per-point algorithm indices (grid order = w order)."""
     t = w[FIXED].to_numpy()[np.arange(len(w)), choice]
     return pd.Series(t / w[FIXED].min(axis=1).to_numpy(), index=w.index)
 

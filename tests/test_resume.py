@@ -1,8 +1,3 @@
-"""bin/collmodel --resume: a run cut short and resumed from its journal ends
-with the same model as an uninterrupted run; a resume may leave algorithms
-out and keeps the other replies. The runs need pandas and replay data
-(replay/README.md) and are skipped without data; the checks of resume_check
-and the journal need neither."""
 import json
 import os
 import re
@@ -78,8 +73,6 @@ def run(*args, check=True):
 
 
 def model(path):
-    """What must not depend on the cut: the fit, the measurements (without their
-    job, a resumed run has two) and the prechecks."""
     from helpers import load
     from v6 import variant_to_v6
     d = variant_to_v6(load(path))

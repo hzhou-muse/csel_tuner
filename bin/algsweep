@@ -1,22 +1,4 @@
 #!/usr/bin/env python3
-"""Quick sweep: does each algorithm of an op run, at one message size, on a few layouts?
-
-    bin/algsweep --op bcast,allreduce --catalog coll_algorithms.txt --site aurora --nodes 2 --ppn 12 \\
-        --mem device --m 16384 --out sweep_device.json
-
-One launch per algorithm (so a call that crashes or never returns costs only that algorithm: the
-launch is restarted for the next layout), one probe call per layout: the algorithm forced by its
-CVAR with MPIR_CVAR_COLLECTIVE_FALLBACK=error, on buffers of the given memory kind. Prints a table
-(ok / error / crash / hang per algorithm and layout) and writes it to --out.
-Algorithms that crashed or hung are listed in `exclude` (collmodel --exclude-algs); one that
-merely returns an error is not: collmodel's precheck leaves such an algorithm out. An error is
-expected where a restriction fails (smp on one node, release_gather on several). `unavailable`
-lists the algorithms that failed on every layout.
-
-Layouts: --layouts NxPPN,... or by default 1x2, 1xP, 2x1, 2x2, 2xP, NxP of the allocation (those that
-fit). Algorithms: the op's catalog algorithms (nb and compositional ones included; buffer_swap is not
-swept, it needs a tuning file); --algs picks some.
-"""
 import argparse
 import json
 import os
@@ -44,7 +26,6 @@ def default_layouts(nodes, ppn):
 
 
 def one_probe(srv, op, alg, m, lay):
-    """(status, message) of one probe call; the server is restarted after a crash or a hang."""
     req = dict(op=op, m=m, p=lay[0] * lay[1], ppn=lay[1], batches=1, probe=1)
     req["cvar." + CVARS[op]] = alg
     try:
@@ -58,7 +39,7 @@ def one_probe(srv, op, alg, m, lay):
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(description='Quick sweep: does each algorithm of an op run, at one message size, on a few layouts?')
     ap.add_argument("--op", default="bcast,allreduce", help="comma-separated ops")
     ap.add_argument("--catalog", required=True)
     ap.add_argument("--site", required=True)

@@ -1,6 +1,3 @@
-"""Device buffers: the restrictions the memory kind decides, and bin/colltree
-merging a host and a gpu model into one tuning file: gpu_coll selects the gpu
-model's subtrees, and gpu_local only chooses a swap, in the tree main reaches."""
 import io
 import json
 import os
@@ -26,12 +23,10 @@ SIZES = [2 ** k for k in range(0, 21, 2)]
 
 
 def alg(mask, leaf=None):
-    """An algorithm's info: its restrictions the bits of mask (in BITS)."""
     return {"leaf": leaf, "restrictions": [b for k, b in enumerate(BITS) if mask >> k & 1], "inner": []}
 
 
 def curve(lay, lat, bw):
-    """log2 T: a latency growing with log2 p, plus m / bandwidth."""
     p = lay[0] * lay[1]
     return np.log2(lat * (1 + np.log2(p)) + np.array(SIZES, float) / bw)
 
@@ -54,8 +49,6 @@ def host_model():
 
 
 def device_model(conditions=BITS):
-    """binomial/scatter as on host but slower; buffer_swap (gpu) fastest for
-    large messages; ipc_read (gpu, gpu_coll) fastest on one node."""
     masks = {l: GPU | (GPU_COLL if l[0] == 1 else 0) for l in LAYOUTS}
     algs = {"binomial": alg(0), "scatter": alg(0), "buffer_swap": alg(GPU, "MPIR_Coll_buffer_swap"),
             "ipc_read": alg(GPU | GPU_COLL, "MPIDI_IPC_bcast_ipc_read")}
@@ -66,7 +59,6 @@ def device_model(conditions=BITS):
 
 
 def gpu_model(conditions=BITS, without=()):
-    """Launch kind gpu (MPIR_CVAR_ENABLE_GPU_COLL=1): gpu and gpu_coll hold at every layout."""
     m = device_model(conditions)
     curves = {"binomial": (10.0, 1e3, lambda l: True), "scatter": (30.0, 1e4, lambda l: True),
               "buffer_swap": (40.0, 1e6, lambda l: True), "ipc_read": (0.5, 1e7, lambda l: l[0] == 1)}
@@ -75,7 +67,6 @@ def gpu_model(conditions=BITS, without=()):
 
 
 def local_keys(obj):
-    """The values of every gpu_local key in a tuning file object."""
     if not isinstance(obj, dict):
         return []
     out = [v for k, v in obj.items() if k.lstrip("!") == "gpu_local"]
@@ -85,7 +76,6 @@ def local_keys(obj):
 
 
 def leaves(obj):
-    """The leaves of a tree object: call= strings and algorithm keys."""
     if isinstance(obj, str):
         return {obj}
     out = set()
@@ -173,7 +163,6 @@ def test_merge():
 
 
 def test_no_swap():
-    """With no point where the swap wins, or without its curve, main stays as it is."""
     with tempfile.TemporaryDirectory() as tmp:
         h, g, t = (os.path.join(tmp, x) for x in ("h.json", "g.json", "t.json"))
         save(h, host_model())
@@ -191,7 +180,6 @@ def test_no_swap():
 
 
 def test_swap_needs_curves():
-    """A point whose host algorithm the gpu model lacks is reported."""
     with tempfile.TemporaryDirectory() as tmp:
         h, g, t = (os.path.join(tmp, x) for x in ("h.json", "g.json", "t.json"))
         save(h, host_model())
@@ -201,8 +189,6 @@ def test_swap_needs_curves():
 
 
 def test_stale_either_tree():
-    """An inner call of a device unit may select with or without gpu_coll, so a change in the host
-    tree alone is reported for it."""
     with tempfile.TemporaryDirectory() as tmp:
         h, g, t = (os.path.join(tmp, x) for x in ("h.json", "g.json", "t.json"))
         save(h, host_model())
@@ -228,7 +214,6 @@ def test_stale_either_tree():
 
 
 def test_no_gpu_coll_collective():
-    """MPICH refuses gpu_coll under gatherv, scatterv and alltoallv: no key and no gpu subtrees."""
     with tempfile.TemporaryDirectory() as tmp:
         h, g, t = (os.path.join(tmp, x) for x in ("h.json", "g.json", "t.json"))
         fast = model("gpu", gpu_model().algs, {l: GPU | GPU_COLL for l in LAYOUTS}, {
@@ -247,8 +232,6 @@ def test_no_gpu_coll_collective():
 
 
 def test_only_unique_trees():
-    """No gpu_coll subtree where it would choose like the host tree with the swap choice; no
-    restricted subtree where it chooses like its fallback."""
     with tempfile.TemporaryDirectory() as tmp:
         h, g, t = (os.path.join(tmp, x) for x in ("h.json", "g.json", "t.json"))
         save(h, host_model())
@@ -275,8 +258,6 @@ def test_only_unique_trees():
 
 
 def test_old_names():
-    """A model recorded when the condition was named gpu still loads, as gpu_local (a JSON model of
-that time, converted)."""
     with tempfile.TemporaryDirectory() as tmp:
         h, g, t = (os.path.join(tmp, x) for x in ("h.json", "g.json", "t.json"))
         save(h, host_model())
@@ -314,8 +295,6 @@ def test_merge_errors():
 
 
 def test_precheck_known():
-    """The memory kind decides gpu over what the precheck infers, and the
-    precheck reports the contradiction."""
     from csel_tuner.restrict import precheck
 
     class A:
@@ -341,7 +320,6 @@ def test_precheck_known():
 
 
 def test_warmup_no_zero():
-    """The warmup must not send count 0 (MPICH device allreduce crashes on it)."""
     from csel_tuner.server import warmup_sizes
     assert warmup_sizes(65536) == [1, 4, 16, 64, 256, 1024, 4096, 16384, 65536]
     assert min(warmup_sizes(1)) == 1

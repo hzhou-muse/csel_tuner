@@ -1,68 +1,3 @@
-"""Collective model builder v1: one algorithm, T(N, ppn, m), from a blank start.
-
-    b = Builder(measure, layouts, sizes, n_max=32, ppn_max=96)
-    b.run(budget_node_h=1.0)
-    b.model.predict(n, ppn) -> log2 T at every size of `sizes`
-
-measure(n, ppn, [m, ...]) -> [(t_us, wall_us), ...] sends one request per
-size as one batch, so a live driver pays its round trip once per batch: the
-replay (replay/replay_v1.py) or the live server. Sizes come from a fixed
-discrete grid (4 per octave here), so repeated requests hit the same sizes
-and a jump is bracketed to one grid step.
-
-Three parts:
-
-1. GridSampler, the m axis of one layout: a coarse pass every `step` grid
-   sizes, then breadth-first over intervals, one level per batch. Each
-   interval's grid midpoint is predicted by PCHIP (log-log) through the
-   points measured so far, then the level's midpoints are measured.
-   A miss of at most tau_acc ends the interval. A miss above tau_jump is
-   re-measured with its end points (all such in one batch). If it still
-   misses, it is a jump and is bisected to adjacent grid sizes, all jumps in
-   lockstep (each midpoint goes to the side whose trend it matches). Any other miss splits the interval while it is wider than
-   w_min grid steps. A size's value is the median of its log2 measurements.
-   With a prior (log2 T at every grid size, e.g. the cross-layout model's
-   prediction for this layout), PCHIP interpolates the residual from the
-   prior instead, so structure the prior already has costs no refinement.
-
-2. LayoutModel, across layouts. With s(p) = 2 - p / 2^floor(log2 p) for p not
-   a power of two (1 just above 2^k, 0 at 2^(k+1)) and 0 for a power of two:
-       T(N, ppn, m) = S(log2 N, log2 ppn, m) * (1 + a_class(m) * s(N * ppn))
-   (a penalty that is largest just above a power of two and vanishes at the
-   next one, in relative form). Classes: N = 1 (shared
-   memory only) and N >= 2, never mixed. Every measured layout gives S = T /
-   (1 + a s), and S is interpolated linearly in (log2 N, log2 ppn) over the
-   measured layouts of the class (1-D in ppn for N = 1; nearest outside the
-   hull), so a measured layout is reproduced exactly. a(m) is fitted by
-   leave-one-out: for each value on a grid A_GRID, predict every interior
-   layout (inside the hull of the others) from the others; per size, take
-   the value with the smallest sum of |log2 error|, then a running median
-   over m. With no interior non-pof2 layout, a = 0.
-
-3. Builder, the layout loop. Initial layouts: N in {2, mid, N_max} x ppn in
-   {1, mid, ppn_max}, plus N = 1 at ppn {smallest, mid, max}, where mid is
-   the power of two nearest the log-midpoint. Then every added layout is
-   first predicted by the current model and then measured (a check):
-   - risk checks: the allowed layouts between two adjacent measured ones
-     along N (fixed ppn) or ppn (fixed N), the one nearest the log-midpoint
-     and the power of two nearest it, scored by the gap in octaves times the
-     RMS log2 difference of the two neighbours' curves; the best is taken.
-     They put layouts where the model is weakest, so their errors overstate
-     the typical error.
-   - random checks: every `check_every`-th layout is drawn uniformly from
-     the unmeasured allowed layouts. Their errors (at the sizes measured
-     there) are an unbiased sample of the error at unmeasured layouts; the
-     estimate is the median and p90 pooled over the last `k_est` of them.
-     The median estimate is the reliable one: the large errors tend to sit
-     at a few layouts that a few random draws can miss, so the p90 estimate
-     is noisy.
-   Stop at the target (estimate median <= tau_med and p90 <= tau_p90; with
-   `confirm`, also over the window one check earlier), at a
-   plateau (neither improved by the factor `plateau` over the k_est random
-   checks before), at the budget, or when every allowed layout is measured.
-   With use_prior, the check's prediction is also the m sampler's prior
-   there (coarse grid every `step_prior` sizes).
-"""
 from collections import deque
 
 import numpy as np
@@ -75,7 +10,6 @@ def is_pof2(p):
 
 
 def sigma(p):
-    """Non-pof2 coordinate: 0 at 2^k, 1 just above it, 0 again at 2^(k+1)."""
     if is_pof2(p):
         return 0.0
     k = 1 << (int(p).bit_length() - 1)
@@ -94,10 +28,6 @@ def pchip_log(xs, ys, xq):
 class GridSampler:
     def __init__(self, measure, sizes, step=8, tau_acc=0.10, tau_jump=0.15, w_min=2, budget=200,
                  prior=None, init=None):
-        """measure(list of m) -> list of t, one request per size, sent as one
-        batch; sizes: the allowed sizes, ascending; prior: log2 T at every
-        size, or None; init: grid indices of the coarse pass (default every
-        `step`, both ends included)."""
         self.measure, self.sizes = measure, np.asarray(sizes)
         self.lx = np.log2(np.maximum(self.sizes, 1))     # barrier's one size is m=0
         self.prior = np.zeros(len(sizes)) if prior is None else np.asarray(prior)
@@ -109,7 +39,6 @@ class GridSampler:
         self.meas(sorted(set(range(0, last, step)) | {last}) if init is None else sorted(set(init)))
 
     def meas(self, idx):
-        """Measure grid indices idx (a list) in one batch."""
         if not idx:
             return
         for i, t in zip(idx, self.measure([int(self.sizes[i]) for i in idx])):
@@ -120,7 +49,6 @@ class GridSampler:
         return float(np.median(self.vals[i]))
 
     def r(self, i):
-        """residual from the prior"""
         return self.y(i) - self.prior[i]
 
     def predict(self, i):
@@ -135,8 +63,6 @@ class GridSampler:
         return (self.r(k[j]) - self.r(i)) / (self.lx[k[j]] - self.lx[i])
 
     def bisect(self, brackets):
-        """Narrow confirmed jumps [(a, b, c), ...] in lockstep: each step
-        measures one new midpoint per unfinished bracket, as one batch."""
         st = [[a, b, c, self.slope(a, -1), self.slope(b, +1)] for a, b, c in brackets]
         while True:
             todo = []
@@ -161,11 +87,6 @@ class GridSampler:
             self.jumps.append((int(self.sizes[a]), int(self.sizes[b]), 2 ** (self.y(b) - self.y(a))))
 
     def run(self, active=None):
-        """Breadth-first refinement, one level per batch: predict every
-        interval's midpoint, measure them all, then re-measure the suspected
-        jumps (midpoint and ends) together, then bisect the confirmed ones.
-        active(a, b) -> bool limits refinement to some intervals (grid
-        indices a < b); default all."""
         k = sorted(self.vals)
         level = list(zip(k[:-1], k[1:]))
         while level and self.n < self.budget:
@@ -195,9 +116,6 @@ class GridSampler:
         return self
 
     def curve(self):
-        """log2 T at every grid size. With a prior, the residual is held
-        constant beyond the measured sizes (no extrapolation); with no
-        measurement at all, the curve is the prior."""
         k = sorted(self.vals)
         if not k:
             return self.prior.copy()
@@ -212,8 +130,6 @@ class GridSampler:
 
 class LayoutModel:
     def __init__(self, curves, penalty=True, smooth=3, a=None):
-        """curves: {(n, ppn): log2 T at every grid size}; a: {intra: a(m) or None}, the penalty
-        of an earlier fit of the same curves (a model file's fit cache), so fit_a is skipped."""
         self.curves = curves
         self.penalty = penalty
         self.a = {}
@@ -240,8 +156,6 @@ class LayoutModel:
 
     @staticmethod
     def interp(src, vals, q, intra):
-        """Linear interpolation of vals (rows per src layout) at layout q in
-        (log2 N, log2 ppn); 1-D in ppn for N = 1; nearest outside the hull."""
         pts = np.log2(np.array(src, float))
         qq = np.log2(np.array(q, float))
         vals = np.asarray(vals)
@@ -302,7 +216,6 @@ class LayoutModel:
 
 
 def nearest_allowed(vals, target, pof2_first=True):
-    """The value in vals nearest target (log2), powers of two first."""
     vals = sorted(vals)
     if pof2_first and any(is_pof2(v) for v in vals):
         vals = [v for v in vals if is_pof2(v)]
@@ -310,8 +223,6 @@ def nearest_allowed(vals, target, pof2_first=True):
 
 
 def initial_layouts(allowed, n_max, ppn_max):
-    """N in {2, mid, N_max} x ppn in {1, mid, ppn_max}, plus N = 1 at ppn
-    {smallest, mid, max}; mid = the power of two nearest the log-midpoint."""
     ns = {n for n, _ in allowed}
     ps = {p for _, p in allowed}
     mid_n = nearest_allowed([n for n in ns if 2 < n < n_max] or [2], np.log2(n_max * 2) / 2)
@@ -324,10 +235,6 @@ def initial_layouts(allowed, n_max, ppn_max):
 
 
 def candidate_layouts(allowed, measured, diff):
-    """(score, layout) for allowed layouts between two adjacent measured ones
-    along N (fixed ppn) or ppn (fixed N): the one nearest the log-midpoint and
-    the power of two nearest it, scored by the gap in octaves times diff(a, b)
-    of the two neighbours; best first."""
     meas = set(measured)
     out = {}
     for axis in (0, 1):
@@ -356,8 +263,6 @@ class Builder:
     def __init__(self, measure, layouts, sizes, n_max, ppn_max, step=8, step_prior=12, tau_med=0.05,
                  tau_p90=0.20, check_every=3, k_est=4, confirm=False, plateau=0.9, seed=0, penalty=True,
                  use_prior=False, sampler_kw=None, clock=None):
-        """layouts: allowed (n, ppn); measure(n, ppn, [m, ...]) -> [(t_us,
-        wall_us), ...], one request per size, sent as one batch."""
         self.measure = measure
         self.allowed = sorted(set(layouts))
         self.sizes = np.asarray(sizes)
@@ -401,8 +306,6 @@ class Builder:
         return LayoutModel(self.curves, self.penalty if penalty is None else penalty)
 
     def check(self, lay, kind):
-        """Predict lay before measuring it; measure; record the relative error
-        at the sizes measured there."""
         pred = self.model().predict(*lay)
         self.add(lay, pred if self.use_prior else None)
         g = self.samplers[lay]
@@ -411,8 +314,6 @@ class Builder:
         self.checks.append((lay, kind, float(np.median(e)), float(np.quantile(e, 0.9)), self.wall_us, e))
 
     def estimate(self, last=0):
-        """(median, p90) relative error pooled over random checks
-        [-(last + k_est), -last), or None if there are too few."""
         r = [c for c in self.checks if c[1] == "random"]
         r = r[len(r) - last - self.k_est:len(r) - last] if len(r) >= last + self.k_est else []
         if not r:
@@ -433,10 +334,6 @@ class Builder:
         return None
 
     def run(self, budget_node_h=1.0, nodes_billed=None, max_layouts=None):
-        """Initial layouts, then alternate: check_every - 1 risk candidates,
-        then one layout drawn uniformly from the unmeasured allowed ones (the
-        random checks are the error estimate). Stop at the target, at a
-        plateau, at the budget, or when nothing is left."""
         self.billed = nodes_billed or self.n_max
         for lay in initial_layouts(self.allowed, self.n_max, self.ppn_max):
             if self.halt():
@@ -464,11 +361,9 @@ class Builder:
         return self
 
     def spent(self):
-        """Node-hours so far: elapsed time (clock) or summed request wall time, times the billed nodes."""
         return (self.clock() if self.clock else self.wall_us * 1e-6) * self.billed / 3600
 
     def halt(self):
-        """Ask stop_check whether to stop before the next layout; record why."""
         why = self.stop_check() if self.stop_check else None
         if why:
             self.stop = why

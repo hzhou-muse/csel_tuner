@@ -1,6 +1,3 @@
-"""csel_tuner.stages: the stage of each algorithm from its inner calls; and the
-catalog details the stages rely on (disabled algorithms, nonblocking leaf
-names, whether the catalog has inner keys at all)."""
 import os
 import sys
 import tempfile
@@ -68,8 +65,6 @@ def test_stages():
 
 
 def test_inner_needs_both_trees():
-    """An algorithm decides in its code whether an inner call keeps gpu_coll, so on a device launch
-    an inner call on a sub-communicator needs the host tree too, even without buffer_swap's wait."""
     deps = {x.name: d for _, x, d in Stages(load_catalog()).unit_stages("bcast", "gpu")}
     assert deps["smp"] == [("bcast", "gpu"), ("bcast", "host")]
     assert deps["buffer_swap"] == [("bcast", "host")]

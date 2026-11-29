@@ -1,37 +1,4 @@
 #!/usr/bin/env python3
-"""Calibrate a parameterized algorithm: measure a few points of its parameters, fit the constants
-of its param rule, write its param map (csel_tuner/algo_params.py, the rule's csel_tuner/param_<rule>.py;
-docs/design.md, section 14).
-
-    bin/algoparam --op bcast --also ibcast,allgather --catalog $M/src/mpi/coll/coll_algorithms.txt \\
-        --site aurora --nodes 32 --ppn 96 --out cg_host.model --log cg_bcast.log
-    bin/algoparam --op allreduce --also reduce --catalog ... --site aurora --nodes 32 --ppn 96 \\
-        --out cg_host.model --log cg_allreduce.log
-    bin/collmodel --colls bcast,ibcast,allgather,reduce,allreduce --algs all --catalog ... \\
-        --param-map cg_host.model --out m.model ...
-
-One launch measures every point, on sub-communicators of the allocation (mpisrv), the algorithm
-forced and its parameters set per request (cvar.*). The rule (--rule, default the algorithm's
-name) decides which points (its calibrate) and fits its constants to them (its fit); --set fixes a
-constant (e.g. --set A=16K): it is kept, the others are fitted.
-
-The circ_graph rule (param_circ_graph.py) measures rows of chunk_size (every power of two from
-max(1K, m/16), or 4K above 64K, up to m) at q_len 8, by default at m = 16K, 64K, 4M, 64M on one
-full node (1 x ppn) and on two nodes with one rank each (2x1), and at m = 256K, 512K, 1M on the full
-allocation (N x ppn, where dense multi-node layouts need larger chunks; calibrate at the largest
-scale the tuning file serves). Its fit takes the constants F, A, Fb, C over a power-of-two grid
-that minimize the p98 regret of the rows, then their mean log regret. A q_len sweep (--qlen) at
-the fitted chunk on the full allocation at m >= 16M sets the large-message q_len.
-
-The output is a parameter model file (collparam/1, docs/model_file.md) with one unit per collective
-(--op and each --also of its family, the same map): the algorithm with its param map as the fit,
-and the lead's measurements with the parameters of each. An existing --out keeps its other units. --refit FILE
-refits from the measurements in FILE without measuring: the constants its fit had fixed with --set
-(recorded in the fit report, "set") are fixed again; a --set replaces one, --unset drops one. In a
-file with units of several launch kinds, --launch picks one (as collmodel --param-map does: that
-kind, else one with the same buffers). Without --also, the collectives whose unit in FILE carries
-the map are refitted with it. Units of other ops and launch kinds in --out (FILE itself too) stay.
-"""
 import argparse
 import datetime
 import json
@@ -56,7 +23,6 @@ VERSION = "algoparam 0.2"
 
 
 def fit_map(a, op, alg, measurements, fixed):
-    """(param_map, report lines) from the measurements, by the rule's fit."""
     try:
         consts, report, lines = a.mod.fit(op, measurements, fixed, a)
     except ValueError as e:
@@ -68,8 +34,6 @@ def fit_map(a, op, alg, measurements, fixed):
 
 
 def load(path):
-    """The variants of the parameter model file at path (exits on an error), with a line per block
-    merged onto an earlier one."""
     report = []
     try:
         vs = model_file.load(path, report)
@@ -81,7 +45,6 @@ def load(path):
 
 
 def write(a, ops, alg, launch, pm, meas, job, run, sizes, lays, nodes, ppn, leaf):
-    """The units of ops into --out (other units of an existing file kept)."""
     includes, f = [], []
     if os.path.exists(a.out):
         try:
@@ -111,9 +74,6 @@ def write(a, ops, alg, launch, pm, meas, job, run, sizes, lays, nodes, ppn, leaf
 
 
 class Context:
-    """What a rule's calibrate measures through: the allocation, the buffers, the server's CVAR
-    values, run(), and the measurements so far."""
-
     def __init__(self, a, op, alg, srv, info, coll, device):
         self.a, self.op, self.alg, self.srv, self.info = a, op, alg, srv, info
         self.nodes, self.ppn, self.device = info["nodes"], info["min_ppn"], device
@@ -131,8 +91,6 @@ class Context:
         return None
 
     def run(self, lay, m, thetas):
-        """Measure the algorithm at (layout, m) with each theta, one batch; False (and a note) if the
-        point does not fit the allocation."""
         from csel_tuner.server import ServerError
         why = self.fits(lay, m)
         if why:
@@ -197,9 +155,6 @@ def measure(a, ops, alg, launch, fixed):
 
 
 def pick_unit(a, op, alg, units):
-    """The unit of FILE to refit: of op, a param map of alg with measurements, of the launch kind
-    --launch names, else of one with the same buffers (params.load_maps' rule); without --launch,
-    the only one."""
     found = [u for u in units if u.op == op and isinstance(u, param_variant) and any(x.data.meas for x in u.by_name(alg))]
     kinds = ", ".join(sorted({u.mem for u in found})) or "none"
     what = f"--refit {a.refit}: {op} {alg}"
@@ -221,8 +176,6 @@ def pick_unit(a, op, alg, units):
 
 
 def followers(f, op, alg, launch):
-    """The collectives whose unit in f, of that launch kind, carries op's map (an --also of the
-    calibration: its fit is {"from": op})."""
     out = []
     for u in f:
         pm = map_dict(u, alg)
@@ -232,8 +185,6 @@ def followers(f, op, alg, launch):
 
 
 def map_dict(u, alg):
-    """The param map of alg in a unit as a dict ({} if none; the raw entry of one of another rule
-    version)."""
     for x in u.by_name(alg):
         if getattr(x, "stale_map", None):
             return x.stale_map
@@ -243,8 +194,6 @@ def map_dict(u, alg):
 
 
 def refit(a, ops, alg, fixed):
-    """Refit ops[0]'s map from one unit of FILE; returns ops too: without --also, those of FILE's
-    units that carry the map (refitted with it, so that a family's units agree)."""
     f = load(a.refit)
     u = pick_unit(a, ops[0], alg, f)
     if not a.also:
@@ -278,7 +227,7 @@ def refit(a, ops, alg, fixed):
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(description="Calibrate a parameterized algorithm's param map (docs/usage.md, section 6.8).")
     ap.add_argument("--op", required=True, help="the collective to calibrate (bcast-like: bcast; reduce-like: "
                     "allreduce)")
     ap.add_argument("--also", default="", help="collectives of the same family that take its map, e.g. "

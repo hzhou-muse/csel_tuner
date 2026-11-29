@@ -1,26 +1,3 @@
-"""Algorithm parameters: param maps and the generic part of their rules.
-
-    pm = param_map.default("bcast", "circ_graph")     # the rule with its default constants
-    pm.theta(p=64, m=1 << 20)                         # {"chunk_size": 131072, "q_len": 8}
-    pm.req_cvars("bcast", 64, 1 << 20)                # {"cvar.MPIR_CVAR_BCAST_CIRC_GRAPH_CHUNK_SIZE": 131072, ...}
-    maps = load_maps("cg.model", "bcast", "host")     # {alg: param_map} of a parameter model file
-
-A param map is the function theta*(comm_size, msg_size) -> the algorithm's leaf parameters. It is
-a rule (a fixed expression, per algorithm family), the rule's version and its site constants;
-bin/algoparam fits the constants from a few measured points, collmodel measures the algorithm at
-theta* (per-request CVARs) and colltree writes the leaves with the theta of each leaf's region.
-See docs/design.md, section 14.
-
-Each rule is a module of its own, csel_tuner/param_<rule>.py (param_circ_graph.py), loaded by
-rule() on first use. It provides
-    VERSION, PARAMS, CVAR_PARAMS, DEFAULTS     its version, parameter names, their CVARs (as in
-                                               coll_algorithms.txt's cvar_params), its constants
-    consts_for(op, **consts)                   the default constants of op's family, consts over them
-    theta(consts, p, m)                        {param: int array} over points
-    describe(consts), check(consts, cvar_values, device)    a one-line form; a warning or None
-and, for bin/algoparam, FAMILY ({op: family}), add_args(group), calibrate(ctx, op, fixed, args) and
-fit(op, measurements, fixed, args) -> (consts, fit report, report lines).
-"""
 import hashlib
 import importlib
 import json
@@ -32,10 +9,6 @@ K = 1 << 10
 M = 1 << 20
 
 class param_map:
-    """theta*(p, m) of one algorithm: a rule, its version and its constants. `fit` is how the
-    constants were obtained (algoparam's report); it is not part of the map's identity (hash). A map
-    is always of the version of the rule in this code: from_dict refuses one of another version."""
-
     def __init__(self, alg, rule_name, consts, fit=None):
         self.mod = rule(rule_name)
         self.alg, self.rule, self.consts = alg, rule_name, {k: int(v) for k, v in consts.items()}
@@ -47,8 +20,6 @@ class param_map:
 
     @classmethod
     def default(cls, op, alg, rule_name=None, **consts):
-        """The rule's default constants for op's family, consts over them; the rule is the
-        algorithm's own unless rule_name is given."""
         rule_name = rule_name or alg
         return cls(alg, rule_name, rule(rule_name).consts_for(op, **consts))
 
@@ -69,8 +40,6 @@ class param_map:
 
     @classmethod
     def from_dict(cls, alg, d):
-        """The map of a file; ValueError if it was made with another version of its rule (its
-        parameters would differ from those it was measured with) or its hash does not match."""
         pm = cls(alg, d["rule"], d["consts"], d.get("fit"))
         if d.get("version") != pm.version:
             raise ValueError("param map %s of %s: made with %s rule version %s, this csel_tuner has version %d; "
@@ -82,23 +51,19 @@ class param_map:
         return pm
 
     def theta_arrays(self, p, m):
-        """{param: int array} over points (p, m)."""
         return self.mod.theta(self.consts, p, m)
 
     def theta(self, p, m):
         return {k: int(v) for k, v in self.theta_arrays(p, m).items()}
 
     def cvars(self, op):
-        """{param: its CVAR}, as MPICH's gen_coll.py names them (coll_algo.catalog_entry.params)."""
         return {name: "MPIR_CVAR_%s_%s" % (op.upper(), cv) for name, cv in zip(self.params, self.mod.CVAR_PARAMS)}
 
     def req_cvars(self, op, p, m):
-        """The per-request CVAR tokens that run the algorithm at theta*(p, m)."""
         th = self.theta(p, m)
         return {"cvar." + cv: th[name] for name, cv in self.cvars(op).items()}
 
     def check(self, cvar_values, device):
-        """A warning about the server's settings for this map, or None."""
         w = self.mod.check(self.consts, cvar_values, device)
         return f"{self.alg}: {w}" if w else None
 
@@ -107,20 +72,15 @@ class param_map:
 
 
 def theta_of_req(req, op, pm):
-    """The theta a request ran with (its cvar tokens), or None if it sets none of the map's CVARs."""
     out = {name: int(req["cvar." + cv]) for name, cv in pm.cvars(op).items() if "cvar." + cv in req}
     return out or None
 
 
 def model_maps(model):
-    """{alg: param_map} of a selection variant's models measured at a map."""
     return {x.name: x.algo.theta for x in model.models.values() if isinstance(x.algo.theta, param_map)}
 
 
 def load_maps(path, op, launch):
-    """{alg: param_map} of a parameter model file (collparam/1, algoparam's output) for one
-    collective and launch kind: its variants of that launch kind, else of one with the same buffers
-    (gpu and device)."""
     from .kinds import is_device
     from . import model_file
     from .variant import param_variant
@@ -136,7 +96,6 @@ _RULES = {}
 
 
 def rule(name):
-    """The rule module csel_tuner.param_<name>; ValueError if there is none."""
     if name not in _RULES:
         if not re.match(r"^[a-z][a-z0-9_]*$", str(name)):
             raise ValueError("param map rule %r: not a rule name" % (name,))
@@ -150,7 +109,6 @@ def rule(name):
 
 
 def parse_size(s):
-    """"64K" -> 65536, "16M" -> 16777216, "8" -> 8."""
     s = str(s).strip()
     mult = {"K": K, "M": M, "G": 1 << 30}.get(s[-1:].upper(), 1)
     return int(float(s[:-1] if mult > 1 else s) * mult)
@@ -165,13 +123,10 @@ def size_str(v):
 
 
 def pow2(x):
-    """The nearest power of two in log2, halves up (toward fewer, larger chunks); x >= 1."""
     return 2.0 ** np.floor(np.log2(np.maximum(x, 1.0)) + 0.5)
 
 
 def score(r, pct=98):
-    """What a calibration fit minimizes: the pct percentile of regret (rounded), then the mean log
-    regret."""
     return (round(float(np.percentile(r, pct)), 3), float(np.mean(np.log(r))))
 
 

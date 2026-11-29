@@ -1,41 +1,4 @@
 #!/usr/bin/env python3
-"""Score the live checks (numpy only).
-
-    python3 score_live.py switch RESULT_DIR
-    python3 score_live.py validate --truth DIR --default DIR --tuned DIR --model MODEL.model \\
-        --tuning TUNING.json [--tuning-node-aware T.json] [--json SUMMARY.json]
-    python3 score_live.py compare --base DIR --new DIR [--noise DIR] [--json SUMMARY.json]
-
-switch: the plan set "switch" (gen_plans.py) measures the same requests with
-the algorithm chosen per request (S-req, cvar.*) and for the launch
-(S-env-<alg>). Per algorithm: the ratio T(per request) / T(per launch) at
-every (layout, size), the data checks, and errors. An algorithm is "ok"
-when its median ratio is within 10% and 90% of its points within 25%,
-"noisy" when only the median is (the launches run at different times),
-and FAIL otherwise or on a failed data check. An ignored switch moves the
-medians far from 1. The verdict: SWITCH CHECK PASSED (all ok), PASSED
-WITH NOISE (no FAIL), or FAILED.
-
-validate: the plan set "validate" measures, at points the model builder
-did not choose, every algorithm per request (truth), MPICH's own selection
-(default) and auto with the tuning file loaded (tuned). Regret =
-T(selection) / T(fastest algorithm), over all points and split into layouts
-the builder measured and those it did not, for:
-  default            MPICH's own selection, measured
-  tuned              MPICH with the tuning file, measured
-  tree (offline)     the algorithm the tuning file picks, timed by truth
-  model, per point   the model's own choice, timed by truth
-plus tuned / T(tree's algorithm) (about 1 if MPICH applied the file), and
-the model's own regret estimate for comparison. The collective is the
-model's (gen_plans.py --set validate --op).
-
-compare: two runs of the same requests with MPICH's own selection, e.g. the
-built-in selection file (--base) and a new one loaded with
-MPIR_CVAR_COLL_SELECTION_JSON_FILE (--new): per collective and size band
-(<= 1 KB, 2-64 KB, >= 128 KB), the geomean and p10/p90 of T(new) / T(base),
-and the points slower than 1.2x. --noise, a second run of --base, gives the
-same table for base against itself: the noise floor.
-"""
 import argparse
 import glob
 import json
@@ -50,8 +13,6 @@ ALG_CVAR = "MPIR_CVAR_BCAST_INTRA_ALGORITHM"
 
 
 def records(path, op="bcast"):
-    """(info env, [ok non-check replies of op], [check replies], [errors]) of one JSONL file;
-    op None: every collective."""
     env, ok, checks, errors = {}, [], [], []
     for line in open(path):
         line = line.strip()
@@ -130,8 +91,6 @@ def switch(a):
 
 
 def load_model(path):
-    """The model file's one unit (collmodel/7; older files convert with tools/convert_v6.py and
-    tools/convert_legacy.py)."""
     from csel_tuner import model_file
     from csel_tuner.variant import one
     try:
@@ -141,9 +100,6 @@ def load_model(path):
 
 
 def layout_mask(masks, n, q):
-    """The restriction mask of a layout: recorded by the precheck, or else that
-    of the recorded layouts of the same kind (single-node, one rank per node, or
-    neither), or 0."""
     if (n, q) in masks:
         return masks[(n, q)]
     same = {m for (n2, q2), m in masks.items() if (n2 == 1) == (n == 1) and (q2 == 1) == (q == 1) and n2 * q2 > 1}
@@ -151,7 +107,6 @@ def layout_mask(masks, n, q):
 
 
 def times(directory, op="bcast"):
-    """{(alg or None, N, ppn, m): t} of op in the result directory, and the launch env."""
     out, env_all = {}, {}
     cvar = "MPIR_CVAR_%s_INTRA_ALGORITHM" % op.upper()
     for path in sorted(glob.glob(os.path.join(directory, "*.jsonl"))):
@@ -167,8 +122,6 @@ BANDS = [("<= 1 KB", 0, 1024), ("2-64 KB", 1025, 65536), (">= 128 KB", 65537, 1 
 
 
 def by_point(directory):
-    """{(op, inplace, N, ppn, m): t} of every collective in the result directory (the minimum
-    over repeated requests)."""
     out = {}
     for path in sorted(glob.glob(os.path.join(directory, "*.jsonl"))):
         _, ok, _, _ = records(path, None)
@@ -226,7 +179,6 @@ def validate(a):
         return [x for x in model.set_algs(mask)]
 
     def model_choice(mask, n, q, i):
-        """The model's algorithm at (n, q) and size index i: the fastest predicted of those allowed there."""
         algs = set_algs(mask)
         if (mask, n, q) not in pred:
             pred[(mask, n, q)] = np.array([fitted[alg].predict(n, q) for alg in algs])
@@ -332,7 +284,7 @@ def validate(a):
 
 
 def main():
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(description='Score the live checks (docs/usage.md, section 9).')
     sub = ap.add_subparsers(dest="cmd")
     s = sub.add_parser("switch")
     s.add_argument("dir")

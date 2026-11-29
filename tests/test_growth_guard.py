@@ -1,6 +1,3 @@
-"""The growth anchors' guard and timeouts: points predicted too costly are left out, a timeout
-is a result (journaled, not retried, skipped by later runs), and the server keeps the replies
-of a batch that came before a timeout. Synthetic: no replay data, no MPI."""
 import json
 import os
 import sys
@@ -21,8 +18,6 @@ ALG = {"leaf": None, "restrictions": [], "mask": 0, "inner": []}
 
 
 def call_us(alg, n, m):
-    """ring: p^2 growth (the whole buffer in each of p - 1 rounds), 19.2 s per call at 16 nodes
-    and the largest size; lin: cheap."""
     if alg == "ring":
         return 0.3e6 * (n / 2) ** 2 * m / 21845 if n > 1 else 50.0 * m / 1024
     return 10.0 * n * m / 1024
@@ -49,8 +44,6 @@ def make(cm, timeout=600, max_s=None, runs=()):
 
 
 def test_guard_leaves_out_predicted_points():
-    """Default limit (timeout / 2 = 300 s): ring at 32x96 is predicted from 8 and 16 nodes
-    (exponent 2): 16 KB over the limit, 21845 beyond it; the smaller sizes and lin are measured."""
     cm = load_collmodel()
     rec, asked, _ = make(cm)
     g = {(x["alg"], x["N"], x["m"]): x for x in rec["guarded"]}
@@ -65,8 +58,6 @@ def test_guard_leaves_out_predicted_points():
 
 
 def test_timeout_is_a_result():
-    """No prediction limit: ring 32x96 at 21845 times out (614 s > 600 s) once; it is recorded, not
-    asked again, and a later run on the model skips it unless its --timeout is longer."""
     cm = load_collmodel()
     rec, asked, model = make(cm, max_s=1e9)
     assert [(x["alg"], x["N"], x["m"], x["after_s"]) for x in rec["timeouts"]] == [("ring", 32, 21845, 600)]
@@ -95,8 +86,6 @@ def test_guard_dominance_and_sources():
 
 
 def test_journal_keeps_timeouts():
-    """make_measure: a timeout reply comes back as None and is journaled; a resumed run takes it from
-    the journal without sending; without timeout_ok a timeout is an error."""
     cm = load_collmodel()
 
     def make_req(n, ppn, alg, m):

@@ -1,20 +1,3 @@
-"""Interpolation without scipy (numpy only, Python 3.6+), for the model builder.
-
-The builder runs on the cluster's compute node, where Python may have numpy
-but not scipy (some clusters' system Python 3.6). These match scipy where it matters:
-
-  pchip(x, y, xq)         PchipInterpolator(x, y, extrapolate=True)(xq):
-                          Fritsch-Carlson slopes, the same end rule, and the end
-                          cubics extended outside [x0, xn].
-  Delaunay(pts)           2-D Delaunay triangulation (Bowyer-Watson). Points on
-                          a grid are co-circular, so every point gets a tiny
-                          deterministic jitter; any valid triangulation of a
-                          co-circular set is accepted (scipy may pick the other
-                          diagonal of a square).
-  linear_nd(pts, v, q)    LinearNDInterpolator: barycentric weights in the
-                          triangle that holds q; None outside the hull.
-  nearest(pts, v, q)      NearestNDInterpolator.
-"""
 import numpy as np
 
 
@@ -45,8 +28,6 @@ def pchip_slopes(x, y):
 
 
 def pchip(x, y, xq):
-    """Monotone cubic Hermite interpolation of (x, y) at xq; x ascending.
-    y may be 1-D (one curve) or 2-D (one curve per column of x's length rows)."""
     x = np.asarray(x, float)
     y = np.asarray(y, float)
     xq = np.asarray(xq, float)
@@ -116,7 +97,6 @@ class Delaunay:
         return det * np.sign(orient) > 0
 
     def weights(self, q, eps=1e-9):
-        """(vertex indices, barycentric weights) of the triangle holding q, or None."""
         if not len(self.tri):
             return None
         p = self.pts
@@ -146,7 +126,6 @@ def delaunay(pts):
 
 
 def linear_nd(pts, vals, q):
-    """Linear interpolation of rows `vals` (one per point) at q; None outside."""
     w = delaunay(pts).weights(np.asarray(q, float))
     if w is None:
         return None

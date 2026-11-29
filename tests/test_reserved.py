@@ -1,6 +1,3 @@
-"""bin/colltree's default output, MPICH's reserved set names (--format reserved): the sets only,
-reached by MPICH's built-in dispatch; fallbacks and tie aliases as dispatch(<mask>); the -gpu
-variant and the local set. Each file selects what the legacy layout selects, at every point."""
 import io
 import itertools
 import json
@@ -22,7 +19,6 @@ from test_gpu import BITS as GPU_BITS, LAYOUTS, SIZES, curve, gpu_model, host_mo
 
 
 def run(paths, *argv):
-    """{name: tree} (keys without "name=") of colltree's output in one format."""
     ct = SourceFileLoader("colltree", os.path.join(REPO, "bin", "colltree")).load_module()
     with tempfile.TemporaryDirectory() as d:
         out = os.path.join(d, "out.json")
@@ -33,7 +29,6 @@ def run(paths, *argv):
 
 
 def legacy_choice(trees, coll, x, bits):
-    """What a legacy file selects: from its name=main, else MPICH's built-in auto."""
     t = dict(trees)
     t.setdefault("auto", t[coll + "-auto"])
     start = t.get("main", "call=auto")
@@ -49,9 +44,6 @@ def calls(obj):
 
 
 def check_mpich_rules(trees, coll, bits):
-    """The load-time rules of MPICH's reserved names: no name=main, auto, -auto or dispatch; call=
-    names free subtrees only; in a set, every dispatch(r) leaves out one of its restrictions, and in
-    the local set only local ones, its own among them."""
     local = sum(1 << k for k, b in enumerate(bits) if b.endswith("_local"))
     sets = {name: mask for (mask, gpu), name in set_masks(trees, coll).items()}
     assert set(trees) == set(sets), sorted(set(trees) - set(sets))
@@ -72,7 +64,6 @@ def points(bits, layouts, sizes):
 
 
 def test_gpu_reserved():
-    """Host and gpu models: bcast-intra-0, the -gpu variant and the local set (gpu_local, bit 1)."""
     with tempfile.TemporaryDirectory() as tmp:
         h, g = os.path.join(tmp, "h.json"), os.path.join(tmp, "g.json")
         save(h, host_model())
@@ -98,8 +89,6 @@ def test_gpu_reserved():
 
 
 def restricted_model():
-    """bcast with two restrictions that never hold together: smp (hierarchical) on several nodes
-    with several ranks each, rg (release_gather) on one node. Sets 0, 1 and 2 tie at 3."""
     bits = ["hierarchical", "release_gather"]
     m = variant("bcast", LAYOUTS, {"N": [1, 4], "ppn": [1, 8], "m": [SIZES[0], SIZES[-1]]}, bits,
                 algorithms={"binomial": {}, "scatter": {}, "smp": {"restrictions": ["hierarchical"]},
@@ -129,8 +118,6 @@ def test_tie_alias():
 
 
 def test_fallback_mask():
-    """A fallback leaves out every restriction the subset lacks, so the lookup lands on the subset
-    whatever else holds: in a file with sets 0, 1, 2 and 3, set 3 falling back to 1 is auto(2)."""
     from csel_tuner.tree import auto_lookup
     trees = {"c-intra-0": {}, "c-intra-1": {}, "c-intra-2": {}, "c-intra-3": {}}
     bits = ["a", "b"]
@@ -141,8 +128,6 @@ def test_fallback_mask():
 
 
 def test_variant():
-    """MPICH takes a -gpu set only after a dispatch that leaves gpu_coll out (here the set
-    c-intra-4), and falls back to the host sets; a gpu_coll call never takes the local set."""
     bits = ["a", "gpu_local", "gpu_coll"]
     leaf = {k: {"algorithm=" + k: {}} for k in ("h0", "h1", "g0", "swap")}
     trees = {"c-intra-0": leaf["h0"], "c-intra-1": leaf["h1"], "c-intra-0-gpu": leaf["g0"],
@@ -161,8 +146,6 @@ def test_variant():
 
 
 def test_gpu_coll_sets():
-    """colltree adds s|gpu_coll for a host set s when a gpu_coll call would otherwise stay in s,
-    keeps the base set of gpu_coll alone, and drops the others that change nothing."""
     ct = SourceFileLoader("colltree", os.path.join(REPO, "bin", "colltree")).load_module()
     bits = ["a", "b", "gpu_local", "gpu_coll"]
     leaf = {k: {"algorithm=" + k: {}} for k in ("h0", "h1", "h3", "g0", "swap")}

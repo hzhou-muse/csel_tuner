@@ -1,7 +1,3 @@
-"""A model grown over job sizes (docs/usage.md, section 6.2): each job adds only the layouts
-its larger allocation newly reaches, with stages in order, growth anchors beyond the model, and
-colltree --guard-above auto. On recorded data, with --replay-nodes standing for the allocation;
-needs pandas and replay data (replay/README.md); skipped without data."""
 import json
 import os
 import subprocess
@@ -35,7 +31,6 @@ def tree(*args):
 
 
 def lays_of(ns, m):
-    """The NxPPN list of an allocation's layouts with these N (their ppn from the model)."""
     return ",".join(f"{n}x{q}" for n in ns for q in sorted({q for _, q in m.layouts}))
 
 
@@ -44,8 +39,6 @@ def fitted(m):
 
 
 def test_grow_keeps_small_layouts_and_regret():
-    """8, then 16, then 32 nodes: the layouts grow, nothing below is measured again, and the
-    regret stays near a straight 32-node build at less cost."""
     if not have_data():
         print("skipped: no replay data")
         return
@@ -78,7 +71,6 @@ def test_grow_keeps_small_layouts_and_regret():
 
 
 def test_allocation_checks():
-    """Layouts beyond the job's allocation, and a job smaller than the model, are refused."""
     if not have_data():
         print("skipped: no replay data")
         return
@@ -99,8 +91,6 @@ def test_allocation_checks():
 
 
 def test_stages_at_new_layouts():
-    """--layouts with --max-stage measures plain algorithms first; the compositional one comes in
-    its own run under its inner selection, without touching its curves at the earlier layouts."""
     if not have_data():
         print("skipped: no replay data")
         return
@@ -143,8 +133,6 @@ def test_stages_at_new_layouts():
 
 
 def test_growth_beyond_the_model():
-    """Growth anchors at N the model has no layouts for: measured and precheck recorded, the
-    model's layouts and curves unchanged; a top-up does not repeat them."""
     if not have_data():
         print("skipped: no replay data")
         return
@@ -174,7 +162,6 @@ def test_growth_beyond_the_model():
 
 
 def test_over_limit_points_left_out():
-    """A p-block collective's anchors beyond the server's buffers are left out and counted."""
     cm = load_collmodel()
 
     class A:

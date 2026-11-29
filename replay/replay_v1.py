@@ -1,23 +1,3 @@
-"""Replay the v1 model builder (csel_tuner/single.py) on recorded data.
-
-    python3 replay/replay_v1.py [--algs binomial,...] [--seeds 3] [--budget 2.0]
-                                [--prior] [--tag TAG]
-        -> replay/results/v1_runs[_TAG].csv, replay/results/v1_curve[_TAG].csv
-    python3 replay/replay_v1.py --report TAG,TAG...  -> replay/results/v1.md
-
-Needs replay/data (README.md). One builder run per (algorithm, seed), from
-a blank start, with the recorded layouts as the allowed set and the
-recorded sizes as the size grid. A measurement returns one session's median
-for that point (sessions picked at random) times exp(N(0, NOISE)), so
-repeats differ; its cost is that request's wall time times the
-allocation's nodes (billed while the job holds them).
-
-Scored against the ground truth at every recorded layout and size:
-|T_pred / T - 1|, median / p90 / max, separately for the layouts the
-builder measured (m-axis error only) and the ones it did not (the real
-test). "no pen" is the same samples with the non-power-of-two penalty off.
-The accuracy-vs-cost curve evaluates the model after each added layout.
-"""
 import argparse
 import os
 import sys
@@ -35,7 +15,6 @@ NOISE = 0.01
 
 
 class Replay:
-    """measure(n, ppn, [m, ...]) for one algorithm, from the recorded sessions."""
     def __init__(self, sessions, alg, seed):
         self.g, self.alg, self.seed = sessions, alg, seed
         self.count = {}
@@ -56,7 +35,6 @@ def truth(gt, alg):
 
 
 def errors(model, T, measured):
-    """Relative errors per layout class: {'meas': array, 'unmeas': array}."""
     out = {"meas": [], "unmeas": []}
     for lay, y in T.items():
         e = 2 ** np.abs(model.predict(*lay) - y) - 1

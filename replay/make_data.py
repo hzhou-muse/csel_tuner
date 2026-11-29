@@ -1,24 +1,4 @@
 #!/usr/bin/env python3
-"""Convert batch-mode results (groundtruth/run_set.sh output) into replay data.
-
-    python3 replay/make_data.py RESULT_DIR [RESULT_DIR ...] [--out replay/data]
-
-Reads every <launch>.jsonl in the result directories: the info record
-(hosts, environment) and the replies. Keeps the ok bcast replies that are
-not data checks. The algorithm is the request's cvar.*_ALGORITHM if it has
-one, else the launch's MPIR_CVAR_BCAST_INTRA_ALGORITHM; the session is the
-`-s<k>-` part of the file name (0 if absent). Writes:
-
-    sessions.csv.gz  alg, N, ppn, m, session, t, wall_us
-                     (t = median of the request's batches, us)
-    gt.csv.gz        alg, N, ppn, p, m, t, n_sess, noise, wall_us
-                     (t = median over all batches of all sessions; noise =
-                     spread of the session medians / their median)
-
-Measurements on different node allocations differ by more than the noise,
-so only one allocation is kept: the one with the most replies (or
---alloc-host TEXT, the allocation with a host name containing TEXT).
-"""
 import argparse
 import glob
 import json
@@ -58,7 +38,7 @@ def read(dirs):
 
 
 def main():
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(description='Convert batch-mode results into replay data (replay/README.md).')
     ap.add_argument("dirs", nargs="+", help="result directories of groundtruth/run_set.sh")
     ap.add_argument("--out", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "data"))
     ap.add_argument("--alloc-host", help="keep the allocation with a host name containing this text")
