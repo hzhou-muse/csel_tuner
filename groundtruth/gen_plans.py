@@ -84,151 +84,7 @@ def write(out, launches, rng, shuffle=True):
     print(f"{out}: {len(launches)} launches, {total} requests")
 
 
-def set_debug(a, rng):
-    sizes = sizes_per_octave(0.5, 1 << 20)
-    lay = [(1, 8), (1, 96), (2, 1), (2, 8), (2, 96)]
-    launches = [(f"debug-{alg}", 2, 96, alg, "spin", layout_requests(lay, sizes, 3, f"debug-{alg}"))
-                for alg in ALGS]
-    launches.append(("debug-ppn8", 2, 8, "binomial", "spin",
-                     layout_requests([(2, 8)], sizes, 3, "debug-ppn8")))
-    write(a.out, launches, rng)
-
-
-def set_a(a, rng):
-    sizes = sizes_per_octave(0.5, a.max_m)
-    nodes = a.nodes
-    ns = [n for n in (1, 2, 4, 8, 16, 32) if n <= nodes]
-    lay = [(n, ppn) for n in ns for ppn in (1, 8, 32, 96) if n * ppn > 1 and ppn <= a.ppn]
-    launches = []
-    seven = sorted({(2, a.ppn), (nodes, 1), (nodes, a.ppn)})             # A7
-    for alg in ALGS:                                                    # A2
-        req = layout_requests(lay, sizes, 5, f"A2-{alg}")
-        req += layout_requests(seven, sizes, 5, f"A7-{alg}", check=False, sync="call")
-        launches.append((f"A2-{alg}", nodes, a.ppn, alg, "spin", req))
-    low = sorted({1, min(8, a.ppn)})                                     # A4
-    four = [(nodes, ppn) for ppn in low]
-    launches.append(("A4-sleep", nodes, a.ppn, "binomial", "sleep",
-                     layout_requests(four, sizes, 5, "A4-sleep", reps=2, check=False)))
-    for ppn in low:
-        launches.append((f"A4-ppn{ppn}", nodes, ppn, "binomial", "spin",
-                         layout_requests([(nodes, ppn)], sizes, 5, f"A4-ppn{ppn}", reps=2, check=False)))
-    noise = [(n, ppn) for n in (2, nodes) for ppn in (1, a.ppn)]         # A3 (+A5)
-    sub = max(1, nodes // 4)
-    for alg in ("binomial", "auto"):
-        for s in range(3):
-            req = layout_requests(noise, sizes, 5, f"A3-{alg}", reps=2, check=False)
-            if alg == "binomial":
-                for off, stride in [(i * sub, 1) for i in range(4)] + [(0, 4)]:
-                    req += layout_requests([(sub, 1), (sub, a.ppn)], sizes, 5,
-                                           f"A5-{off}:{stride}", nodes=f"{off}:{stride}", check=False)
-            launches.append((f"A3-{alg}-s{s}", nodes, a.ppn, alg, "spin", req))
-    write(a.out, launches, rng)
-
-
-def set_b(a, rng):
-    sizes = sizes_per_octave(a.per_octave, a.max_m)
-    ns = [int(v) for v in a.N.split(",")]
-    ppns = [int(v) for v in a.ppn_list.split(",")]
-    lay = [(n, ppn) for n in ns for ppn in ppns if n * ppn > 1]
-    launches = []
-    for s in range(a.sessions):  # session-major, so a cut-off keeps every algorithm
-        for alg in ALGS:
-            launches.append((f"B-s{s}-{alg}", a.nodes, a.ppn, alg, "spin",
-                             layout_requests(lay, sizes, a.batches, f"B-{alg}", check=(s == 0),
-                                             sync=a.sync)))
-    write(a.out, launches, rng)
-
-
 FIXED = [a for a in ALGS if a != "auto"]
-
-
-def r_layouts():
-    lay = [(n, ppn) for ppn in (1, 8) for n in (16, 17, 18, 20, 24, 28, 32)]      # node sweep
-    lay += [(16, ppn) for ppn in (16, 17, 18, 20, 24, 28, 32)]                    # process sweep
-    lay += [(1, ppn) for ppn in (32, 33, 34, 36, 40, 48, 56, 64)]                 # single node
-    return list(dict.fromkeys(lay))
-
-
-def set_rdebug(a, rng):
-    sizes = sizes_per_octave(0.5, 1 << 20)
-    lay = [(1, 17), (1, 33), (1, 64), (2, 17), (2, 24)]
-    launches = [(f"Rdebug-{alg}", 2, 96, alg, "spin",
-                 layout_requests(lay, sizes, 3, f"Rdebug-{alg}", sync="call")) for alg in FIXED]
-    write(a.out, launches, rng)
-
-
-def set_r(a, rng):
-    sizes = sizes_per_octave(a.r_per_octave, a.max_m)
-    lay = r_layouts()
-    launches = []
-    for s in range(a.r_sessions):
-        for alg in FIXED:
-            launches.append((f"R-s{s}-{alg}", a.nodes, a.ppn, alg, "spin",
-                             layout_requests(lay, sizes, 5, f"R-{alg}", check=(s == 0), sync="call")))
-    write(a.out, launches, rng)
-
-
-NIC_PPN = [8, 16, 24, 48]  # ppn whose place=spread NIC load differs from a real job
-
-
-def set_ndebug(a, rng):
-    sizes = sizes_per_octave(1, a.max_m)
-    sizes = [m for m in sizes if m >= 1024]
-    launches = []
-    for s in range(2):
-        for alg in [x for x in FIXED if x != "circ_graph"]:
-            req = []
-            for place in ("spread", "nic"):
-                req += layout_requests([(2, q) for q in NIC_PPN], sizes, 5, f"N-{place}-{alg}",
-                                       check=(s == 0), sync="call", place=place)
-            launches.append((f"N-s{s}-full-{alg}", 2, 96, alg, "spin", req))
-            for q in NIC_PPN:
-                launches.append((f"N-s{s}-real{q}-{alg}", 2, q, alg, "spin",
-                                 layout_requests([(2, q)], sizes, 5, f"N-real-{alg}", check=(s == 0),
-                                                 sync="call", place="compact")))
-    write(a.out, launches, rng)
-
-
-IDLE_PPN = [8, 24, 48]
-IDLE_ALGS = ["binomial", "scatter_recursive_doubling_allgather", "pipelined_tree"]
-# full-launch idle variants: (name, run_set idle field)
-IDLE_VARIANTS = [("spin", "spin"),                  # the default: MPI_Test every 50 us
-                 ("spin1ms", "spin:1000000"),       # same, MPI_Test every 1 ms
-                 ("split", "split:1000000:30000"),  # non-members sleep, cold members spin up 30 ms
-                 ("busy", "busy")]                  # blocking MPI_Bcast
-
-
-def grouped(layouts, sizes, tag, rng, check, place=None):
-    req = []
-    if check:
-        req = [bcast(m, n, q, tag + "-check", 1, check=True, place=place)
-               for n, q in layouts for m in CHECK_SIZES if m <= max(sizes)]
-    lay = list(layouts)
-    rng.shuffle(lay)
-    for n, q in lay:
-        ms = list(sizes)
-        rng.shuffle(ms)
-        req += [bcast(m, n, q, tag, 5, sync="call", place=place) for m in ms]
-    return req
-
-
-def set_idebug(a, rng):
-    sizes = sizes_per_octave(1, a.max_m)
-    full = [(2, q) for q in IDLE_PPN] + [(1, IDLE_PPN[0]), (1, IDLE_PPN[-1])]
-    half = [(2, IDLE_PPN[0]), (2, IDLE_PPN[1]), (1, IDLE_PPN[0])]
-    launches = []
-    for s in range(2):
-        for alg in IDLE_ALGS:
-            for name, idle in IDLE_VARIANTS:
-                launches.append((f"I-s{s}-full-{name}-{alg}", 2, a.ppn, alg, idle,
-                                 grouped(full, sizes, f"I-full-{name}-{alg}", rng, s == 0)))
-            launches.append((f"I-s{s}-half-spin-{alg}", 2, a.ppn // 2, alg, "spin",
-                             grouped(half, sizes, f"I-half-spin-{alg}", rng, s == 0)))
-            for n, q in full:
-                launches.append((f"I-s{s}-real{n}x{q}-{alg}", n, q, alg, "spin",
-                                 grouped([(n, q)], sizes, f"I-real-{alg}", rng, s == 0,
-                                         place="compact")))
-    write(a.out, launches, rng, shuffle=False)
 
 
 def axis_values(top):
@@ -321,8 +177,7 @@ def set_forced(a, rng):
 
 def main():
     ap = argparse.ArgumentParser(description='Generate mpisrv batch plans (docs/usage.md, section 9).')
-    ap.add_argument("--set", required=True, choices=["debug", "A", "B", "Rdebug", "R", "Ndebug", "Idebug", "switch",
-                                                        "validate", "forced", "live"])
+    ap.add_argument("--set", required=True, choices=["switch", "validate", "forced", "live"])
     ap.add_argument("--out", required=True)
     ap.add_argument("--nodes", type=int, default=32, help="nodes in the allocation")
     ap.add_argument("--ppn", type=int, default=96, help="ranks per node of the full launch")
@@ -332,14 +187,8 @@ def main():
     ap.add_argument("--inplace", action="store_true", help="sets validate and forced: MPI_IN_PLACE (inplace=1)")
     ap.add_argument("--counts", help="sets validate and forced: a v-operation's counts pattern")
     ap.add_argument("--min-m", type=int, default=1, help="set validate: the smallest size")
-    g = ap.add_argument_group("set B")
-    g.add_argument("--per-octave", type=float, default=4)
-    g.add_argument("--N", default="1,2,3,4,6,8,12,16,24,32")
-    g.add_argument("--ppn-list", default="1,2,4,8,16,24,32,48,96")
-    g.add_argument("--sessions", type=int, default=3)
-    g.add_argument("--batches", type=int, default=5)
-    g.add_argument("--sync", choices=["batch", "call"], default=None,
-                   help="timing mode for set B (default: mpisrv's back-to-back batches)")
+    ap.add_argument("--per-octave", type=float, default=4, help="set forced: sizes per octave")
+    ap.add_argument("--batches", type=int, default=5, help="set forced: batches per request")
     g = ap.add_argument_group("set validate")
     g.add_argument("--v-layouts", type=int, default=16)
     g.add_argument("--v-per-octave", type=float, default=1)
@@ -358,14 +207,9 @@ def main():
     g.add_argument("--f-max-m", type=int, default=1 << 21)
     g.add_argument("--f-sync", default="call,batch", help="timing modes, comma-separated")
     g.add_argument("--f-reps", type=int, default=2)
-    g = ap.add_argument_group("set R")
-    g.add_argument("--r-per-octave", type=float, default=2)
-    g.add_argument("--r-sessions", type=int, default=2)
     a = ap.parse_args()
     rng = random.Random(a.seed)
-    {"debug": set_debug, "A": set_a, "B": set_b, "Rdebug": set_rdebug, "R": set_r,
-     "Ndebug": set_ndebug, "Idebug": set_idebug, "switch": set_switch, "validate": set_validate,
-     "forced": set_forced, "live": set_live}[a.set](a, rng)
+    {"switch": set_switch, "validate": set_validate, "forced": set_forced, "live": set_live}[a.set](a, rng)
 
 
 if __name__ == "__main__":
