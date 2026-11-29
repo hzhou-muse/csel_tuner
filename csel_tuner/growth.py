@@ -39,9 +39,9 @@ MIN_LAYOUTS = 4
 def anchor_records(model):
     """{alg: [(N, ppn, m, median t)]} of the model's growth-anchor records."""
     out = {}
-    for r in model.measurements:
+    for x, r in model.records():
         if r.get("growth"):
-            out.setdefault(r["alg"], []).append((r["N"], r["ppn"], r["m"], float(np.median(r["t_us"]))))
+            out.setdefault(x.name, []).append((r["N"], r["ppn"], r["m"], float(np.median(r["t_us"]))))
     return out
 
 
@@ -124,7 +124,8 @@ def table(model, cls):
 
 
 def main(argv=None):
-    from csel_tuner.model import ModelFile, tags_match
+    from csel_tuner.model import ModelFile
+    from csel_tuner.variant import tags_match
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("model", nargs="+")
     ap.add_argument("--unit", help="KEY=VALUE,... tags of the units to report (default: all)")

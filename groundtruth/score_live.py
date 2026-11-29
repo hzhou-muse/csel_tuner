@@ -131,9 +131,9 @@ def switch(a):
 
 def load_model(path):
     """The model file's one unit (collmodel/6; older JSON files convert with tools/convert_legacy.py)."""
-    from csel_tuner.model import Model
+    from csel_tuner.model import ModelFile
     try:
-        return Model.load(path)
+        return ModelFile.load(path).unit()
     except ValueError as e:
         sys.exit(str(e))
 
@@ -227,12 +227,13 @@ def validate(a):
         """The model's algorithm at (n, q) and size index i: the fastest predicted of those allowed there."""
         algs = set_algs(mask)
         if (mask, n, q) not in pred:
-            pred[(mask, n, q)] = np.array([model.predict(alg, n, q) for alg in algs])
+            pred[(mask, n, q)] = np.array([fitted[alg].predict(n, q) for alg in algs])
         return algs[int(np.argmin(pred[(mask, n, q)][:, i]))]
     sizes = np.array(model.sizes)
     op = model.op
     bits = model.conditions
-    leaf_alg = {model.leaf(x): x for x in model.algorithms}
+    fitted = model.fitted()
+    leaf_alg = {x.algo.leaf: x.name for x in model.models.values()}
     truth, _ = times(a.truth, op)
     default, env_d = times(a.default, op)
     tuned, env_t = times(a.tuned, op)

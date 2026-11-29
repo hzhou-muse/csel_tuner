@@ -160,15 +160,16 @@ sys.path.insert(0, REPO)
 import numpy as np  # noqa: E402
 
 from csel_tuner.algo_params import load_maps, model_maps, theta_of_req  # noqa: E402
-from csel_tuner.coll_algo import GENERAL, catalog, file_hash  # noqa: E402
+from csel_tuner.coll_algo import GENERAL, catalog, catalog_entry, coll_algo, file_hash  # noqa: E402
 from csel_tuner.coll_algo import tree_text as inner_text_of  # noqa: E402
 from csel_tuner.kinds import RECIPES, classify, is_device, is_rooted, is_v  # noqa: E402
 from csel_tuner.layouts import axis_values, size_grid  # noqa: E402
 from csel_tuner.stages import Stages  # noqa: E402
-from csel_tuner.model import FORMAT, Model, ModelFile, default_tags, tag_key, tag_str  # noqa: E402
+from csel_tuner.model import FORMAT, ModelFile, variant_to_v6  # noqa: E402
 from csel_tuner.multi import Builder2, MultiSampler, known_sampler  # noqa: E402
 from csel_tuner.restrict import fixed_point, mem_known, plan_sets, precheck, set_name  # noqa: E402
 from csel_tuner.single import Builder, initial_layouts  # noqa: E402
+from csel_tuner.variant import default_tags, select_variant, tag_key, tag_str  # noqa: E402
 from csel_tuner.server import ServerError  # noqa: E402
 
 VERSION = "collmodel 0.4"
@@ -632,7 +633,7 @@ def builder_curves(b, names):
     return {alg: dict(cs) for alg, cs in b.curves.items()}
 
 
-def store_curves(model, built):
+def store_curves(model, built, model_of, sizes):
     """The builders' curves into the model, one per (algorithm, layout): from the
     builder of the layout's own restriction set (it sampled there against
     every algorithm that runs there), else from set 0's."""
@@ -644,7 +645,7 @@ def store_curves(model, built):
                 if (alg, lay) not in pick or rank < pick[(alg, lay)][0]:
                     pick[(alg, lay)] = (rank, c)
     for (alg, lay), (_, c) in pick.items():
-        model.set_curve(alg, lay, c)
+        model_of(alg).set_curve(lay, c, sizes)
 
 
 def catalog_algs(a):
@@ -659,37 +660,48 @@ def catalog_algs(a):
     return [x for x in cat.algorithms(a.op) if x.name not in skip], cat.restriction_bits()
 
 
-def alg_info(x, bits, cvar_values=None, old=None, pmap=None):
-    """An algorithm's model entry; "params" are its leaf parameters at the server's CVAR values
-    (none in replay), kept from old when the model has them already; "param_map" the map its
-    measurements ran at (pmap, or old's)."""
-    info = {"leaf": x.leaf, "restrictions": x.restrictions, "mask": x.mask(bits),
-            "inner": [str(i) for i in x.inner]}
-    if pmap is not None:
-        info["param_map"] = pmap.to_dict()
-    elif old and old.get("param_map"):
-        info["param_map"] = old["param_map"]
-    params, missing = x.params(cvar_values) if cvar_values is not None else (None, [])
-    if missing:
-        print(f"{x.name}: the server reports no {', '.join(missing)}; its leaf parameters are not recorded",
-              file=sys.stderr)
-        params = None
-    if old and "params" in old:
-        if params is not None and params != old["params"]:
-            print(f"{x.name}: measured with parameters {old['params']}, the server now has {params}; "
-                  "keeping the model's", file=sys.stderr)
-        params = old["params"]
-    if params is not None:
-        info["params"] = params
-    return info
+def run_algo(a, model, name, entry=None):
+    """The coll_algo this run measures `name` as: its catalog entry (entry, else a bare one), at its
+    param map (a.maps) or else at the leaf parameters of the server's CVAR values (none in replay;
+    a theta point the model has already is kept), compositional with this run's inner selection."""
+    entry = entry or catalog_entry(a.op, name, {})
+    theta = a.maps.get(name)
+    if theta is None:
+        params, missing = entry.params(a.cvar_values) if a.cvar_values is not None else (None, [])
+        if missing:
+            print(f"{name}: the server reports no {', '.join(missing)}; its leaf parameters are not recorded",
+                  file=sys.stderr)
+            params = None
+        old = next((x.algo.theta for x in model.by_name(name) if isinstance(x.algo.theta, dict)), None)
+        if old is not None:
+            if params is not None and params != old:
+                print(f"{name}: measured with parameters {old}, the server now has {params}; keeping the model's",
+                      file=sys.stderr)
+            params = old
+        theta = params
+    text = getattr(a, "inner_text", None)
+    inner = coll_algo.auto(a.op, text) if entry.inner and text else None
+    return coll_algo(entry, theta, inner)
 
 
-def bare_info(a, name):
-    """The model entry of an algorithm given without a catalog."""
-    info = {"leaf": None, "restrictions": [], "mask": 0, "inner": []}
-    if name in a.maps:
-        info["param_map"] = a.maps[name].to_dict()
-    return info
+def bind_algos(a, model):
+    """Set a.algo_of(name), the coll_algo this run measures an algorithm as (run_algo), and
+    a.model_of(name), its model in the variant (added if new; with this run's view of its catalog
+    entry). Returns model_of."""
+    by_name = {x.name: x for x in catalog.load(a.catalog).algorithms(a.op)} if a.catalog else {}
+    algos = {}
+
+    def algo_of(name):
+        if name not in algos:
+            algos[name] = run_algo(a, model, name, by_name.get(name))
+        return algos[name]
+
+    def model_of(name):
+        x = model.model(algo_of(name))
+        x.algo = algo_of(name)
+        return x
+    a.algo_of, a.model_of = algo_of, model_of
+    return model_of
 
 
 def param_maps(a, base):
@@ -713,7 +725,7 @@ def param_maps(a, base):
             sys.exit(f"--param-map: {a.op} {alg}: the model measured it at map {have[alg].hash} "
                      f"({have[alg].describe()}), the file has {pm.hash} ({pm.describe()}); a new map needs a new "
                      "model")
-        if alg not in have and base is not None and any(r["alg"] == alg for r in base.measurements):
+        if alg not in have and base is not None and any(x.data.meas for x in base.by_name(alg)):
             sys.exit(f"--param-map: {a.op} {alg}: the model measured it at its CVAR defaults; a map needs a new "
                      "model")
     out = dict(have, **given)
@@ -766,9 +778,9 @@ def restriction_sets(a, model, algs, probe):
     sets = plan_sets(algs1, bits, masks)
     for mask, lays, names in sets:
         print(f"set {set_name(a.op, mask)}: {len(lays)} layouts, algorithms {', '.join(names)}", file=sys.stderr)
-    model.algorithms.update({x.name: alg_info(x, bits, a.cvar_values, pmap=a.maps.get(x.name)) for x in algs1})
+    for x in algs1:
+        a.model_of(x.name)
     model.masks = dict(masks)
-    model.left_out = sorted(broken)
     model.notes += ["precheck: " + n for n in notes]
     return sets
 
@@ -803,6 +815,11 @@ def parse_layouts(text, allowed):
     return out
 
 
+def curves_of(x):
+    """{layout: curve} of a model's fit ({} without one)."""
+    return x.fit.curves if x is not None and x.fit is not None else {}
+
+
 def layout_order(lays):
     """Layouts to visit: the initial layouts of the layout loop first (where a
     new algorithm gets its full coarse pass), then the rest."""
@@ -823,16 +840,17 @@ class Extender:
     def prior(self, alg, lay):
         """The model's prediction of alg at lay, from at least 3 of its curves of the
         same kind (single-node or not), or None (then its coarse pass is full)."""
-        cs = [l for l in self.model.curves.get(alg, {}) if (l[0] == 1) == (lay[0] == 1)]
-        return self.model.predict(alg, *lay) if len(cs) >= 3 else None
+        x = self.model.fitted().get(alg)
+        cs = [l for l in curves_of(x) if (l[0] == 1) == (lay[0] == 1)]
+        return x.predict(*lay) if len(cs) >= 3 else None
 
     def run_layout(self, lay, sample, feas):
         """Sample the algorithms in `sample` that may run at lay, against every
         algorithm the model has there. Returns the number of measurements."""
-        m = self.model
-        mask = m.masks.get(lay, 0)
-        algs = [x for x in m.algorithms if x not in m.left_out and m.allowed(x, mask) and x in feas.get(lay, ())
-                and (x in sample or lay in m.curves.get(x, {}))]
+        m, grid = self.model, self.a.grid
+        mask, left_out = m.masks.get(lay, 0), m.left_out()
+        algs = [x for x in m.names() if x not in left_out and m.mask_of(x) & ~mask == 0 and x in feas.get(lay, ())
+                and (x in sample or m.owner(x, lay))]
         todo = [x for x in algs if x in sample]
         if not todo:
             return 0
@@ -844,13 +862,13 @@ class Extender:
             self.wall_us += sum(w for _, w in out)
             self.n_meas += len(ms)
             return [t for t, _ in out]
-        known = {x: known_sampler(lambda ms, x=x: m1(x, ms), m.sizes, m.values(x, lay, m.inner_at(x, lay) if m.is_compositional(x) else None),
-                                  m.curves[x][lay]) for x in algs if x not in sample}
+        known = {x: known_sampler(lambda ms, x=x: m1(x, ms), grid, m.owner(x, lay).data.values(lay, grid),
+                                  m.owner(x, lay).fit.curves[lay]) for x in algs if x not in sample}
         prior = {x: self.prior(x, lay) for x in todo}
-        s = MultiSampler(m1, algs, m.sizes, prior=prior, prune=self.a.prune or 1e9, known=known).run()
+        s = MultiSampler(m1, algs, grid, prior=prior, prune=self.a.prune or 1e9, known=known).run()
         for x in algs:
             if s.g[x].vals:
-                m.set_curve(x, lay, s.curve(x))
+                (self.a.model_of(x) if x in sample else m.owner(x, lay)).set_curve(lay, s.curve(x), grid)
         self.layouts.append(lay)
         return self.n_meas - before
 
@@ -858,30 +876,32 @@ class Extender:
 def anchors(a, model, measure, jobs_before):
     """Remeasure a few points of the model's best algorithms at layouts earlier jobs
     measured: (points, ratio geomean, ratio max) of new / earlier values."""
-    m = model
-    earlier = [r for r in m.measurements if r["job"] < jobs_before and not r.get("anchor") and not r.get("growth")]
+    m, grid = model, a.grid
+    fitted = m.fitted()
+    earlier = [(x.name, r) for x, r in m.records() if r["job"] < jobs_before and not r.get("anchor")
+               and not r.get("growth") and x.has_fit]
     if not earlier or not a.anchors:
         return None
-    have = {(r["N"], r["ppn"]) for r in earlier}
+    have = {(r["N"], r["ppn"]) for _, r in earlier}
     lays = layout_order(have)[:max(a.anchors, 0)]
-    idx = {s: i for i, s in enumerate(m.sizes)}
+    idx = {s: i for i, s in enumerate(grid)}
     ratios = []
     for lay in lays:
-        algs = [x for x in m.algorithms if not m.is_compositional(x) and lay in m.curves.get(x, {})]
+        algs = [x for x, y in fitted.items() if not y.algo.is_compositional and lay in y.fit.curves]
         if not algs:
             continue
         old = {x: {} for x in algs}
-        for r in earlier:
-            if (r["N"], r["ppn"]) == lay and r["alg"] in old and r["m"] in idx:
-                old[r["alg"]].setdefault(idx[r["m"]], []).append(float(np.median(r["t_us"])))
-        best = np.argmin([m.curves[x][lay] for x in algs], axis=0)
-        pts = sorted({i for i in range(len(m.sizes)) if i in old[algs[best[i]]]})
+        for name, r in earlier:
+            if (r["N"], r["ppn"]) == lay and name in old and r["m"] in idx:
+                old[name].setdefault(idx[r["m"]], []).append(float(np.median(r["t_us"])))
+        best = np.argmin([fitted[x].fit.curves[lay] for x in algs], axis=0)
+        pts = sorted({i for i in range(len(grid)) if i in old[algs[best[i]]]})
         if not pts:
             continue
         pick = [pts[int(round(k * (len(pts) - 1) / 3))] for k in range(4)] if len(pts) > 4 else pts
         for i in sorted(set(pick)):
             x = algs[best[i]]
-            t, _ = measure(lay[0], lay[1], x, [m.sizes[i]], tag="anchor")[0]
+            t, _ = measure(lay[0], lay[1], x, [grid[i]], tag="anchor")[0]
             ratios.append(t / float(np.median(old[x][i])))
     if not ratios:
         return None
@@ -895,14 +915,15 @@ def layout_algs(a, m, sample, by_name, stage, inner_text):
     --algs names only new ones); up to --max-stage, none that --exclude-algs leaves out of the catalog,
     and a compositional one only with an --inner-selection that holds its inner trees. The ones in
     sample always."""
-    named = [x for x in a.algs if x in m.algorithms and x not in sample] if a.algs != ["all"] else []
+    names, left_out = m.names(), m.left_out()
+    named = [x for x in a.algs if x in names and x not in sample] if a.algs != ["all"] else []
     out = set(sample)
-    for x in named or [y for y in m.algorithms if y not in sample]:
-        if x in m.left_out or (by_name and x not in by_name):
+    for x in named or [y for y in names if y not in sample]:
+        if x in left_out or (by_name and x not in by_name):
             continue
         if a.max_stage is not None and stage.get(x, 1) > a.max_stage:
             continue
-        if m.is_compositional(x):
+        if m.current(x).algo.is_compositional:
             if not inner_text:
                 print(f"{x}: compositional, not measured at --layouts without --inner-selection", file=sys.stderr)
                 continue
@@ -924,10 +945,9 @@ def extend(a, model, measure, probe, inner_hash, clock, nodes, allocation, on_la
             sys.exit(f"--catalog: its restrictions {bits} do not extend the model's {m.conditions}")
         m.conditions = bits
         by_name = {x.name: x for x in algs}
-        for name in m.algorithms:
-            if name in by_name:
-                m.algorithms[name] = alg_info(by_name[name], bits, a.cvar_values, m.algorithms[name],
-                                              a.maps.get(name))
+        for x in m.models.values():         # the entries of the current catalog
+            if x.name in by_name:
+                x.algo.entry, x.algo.restrictions = by_name[x.name], list(by_name[x.name].restrictions)
     elif m.conditions and (a.algs or a.layouts):
         sys.exit("the model has restriction sets: give --catalog to add to it")
     else:
@@ -940,7 +960,7 @@ def extend(a, model, measure, probe, inner_hash, clock, nodes, allocation, on_la
             sys.exit(f"--algs: above --max-stage {a.max_stage}: "
                      + ", ".join(f"{x} (stage {stage[x]})" for x in high))
     if a.algs == ["all"]:       # the catalog's algorithms the model lacks (compositional ones need their file)
-        want = [x.name for x in algs if x.name not in m.algorithms and x.name not in m.left_out
+        want = [x.name for x in algs if x.name not in m.names()
                 and (not x.inner or a.inner_selection or a.replay)
                 and (a.max_stage is None or stage.get(x.name, 1) <= a.max_stage)]
         if not a.replay:
@@ -963,15 +983,17 @@ def extend(a, model, measure, probe, inner_hash, clock, nodes, allocation, on_la
                  f"{', '.join(miss[name])} (name=<section>-auto); tune those first")
     sample = set()
     for name in want:
-        if name not in m.algorithms:
-            m.algorithms[name] = alg_info(by_name[name], bits, a.cvar_values, pmap=a.maps.get(name)) \
-                if name in by_name else bare_info(a, name)
+        cur = m.current(name)
+        if cur is None or not (cur.has_fit or cur.data.meas):
+            a.model_of(name)
             sample.add(name)
         elif a.layouts:
             pass        # in the model: measured at --layouts only (layout_algs)
-        elif m.is_compositional(name) and any(m.inner_at(name, l) != inner_hash for l in m.curves.get(name, {})):
+        elif cur.algo.is_compositional and cur.has_fit and cur.key() != a.algo_of(name).key():
             print(f"{name}: measured under another inner selection; its curves are replaced", file=sys.stderr)
-            m.drop_curves(name)
+            for x in m.by_name(name):
+                x.fit = None
+            a.model_of(name)
             sample.add(name)
         else:
             print(f"{name}: in the model already (give --layouts to measure it at more layouts)", file=sys.stderr)
@@ -979,29 +1001,30 @@ def extend(a, model, measure, probe, inner_hash, clock, nodes, allocation, on_la
     new_lays = parse_layouts(a.layouts, set(allocation)) if a.layouts else []
     lay_what = layout_algs(a, m, sample, by_name, stage, inner_text) if new_lays else set()
     if new_lays and getattr(a, "over_limit", None):
-        over = [f"{n}x{q}" for n, q in new_lays if a.over_limit(n * q, m.sizes[-1])]
+        over = [f"{n}x{q}" for n, q in new_lays if a.over_limit(n * q, a.grid[-1])]
         if over:
             sys.exit(f"--layouts: {', '.join(over)}: the model's largest size does not fit the server's buffers "
                      "there (--max-m, or a larger --grid-nodes when the model is created)")
     if new_lays:
         m.extend_layouts(new_lays)
     if by_name:
+        left_out = m.left_out()
         for lay in m.layouts:
-            for name in m.algorithms:
-                if name in m.left_out or m.prechecked(name, lay) or name not in by_name:
+            for name in m.names():
+                if name in left_out or m.prechecked(name, lay) or name not in by_name:
                     continue
                 if name in sample or (lay in new_lays and name in lay_what):
                     probe(lay[0], lay[1], name)
-        cat_algs = [by_name[x] for x in m.algorithms if x in by_name]
+        cat_algs = [by_name[x] for x in m.names() if x in by_name]
         for n in m.update_masks(cat_algs):
             print("precheck: " + n, file=sys.stderr)
         feas = m.feasible()
         broken = sorted(x for x in sample if m.mask_of(x) == 0 and any(x not in f for f in feas.values()))
         if broken:
             print(f"precheck: left out (fails without a restriction): {', '.join(broken)}", file=sys.stderr)
-            m.left_out = sorted(set(m.left_out) | set(broken))
             sample -= set(broken)
-        comp_algs = [by_name[x] for x in m.algorithms if x in by_name and by_name[x].inner and x not in m.left_out]
+        left_out = m.left_out()
+        comp_algs = [by_name[x] for x in m.names() if x in by_name and by_name[x].inner and x not in left_out]
         problems, notes = fixed_point(comp_algs, feas, a.op)
         for n in notes:
             print("two-stage check: " + n, file=sys.stderr)
@@ -1009,9 +1032,10 @@ def extend(a, model, measure, probe, inner_hash, clock, nodes, allocation, on_la
             sys.exit("two-stage check failed: an inner call can run a compositional algorithm:\n  "
                      + "\n  ".join(problems))
     else:
-        feas = {l: set(m.algorithms) for l in m.layouts}
+        feas = {l: set(m.names()) for l in m.layouts}
+    left_out = m.left_out()
     for mask, lays in sorted(m.sets().items()):
-        names = [x for x in m.algorithms if x not in m.left_out and m.allowed(x, mask)]
+        names = [x for x in m.names() if x not in left_out and m.mask_of(x) & ~mask == 0]
         print(f"set {set_name(a.op, mask)}: {len(lays)} layouts, algorithms {', '.join(names)}", file=sys.stderr)
     run = {"mode": "add", "algs": sorted(sample), "layouts": [list(l) for l in new_lays]}
     run["anchors"] = anchors(a, m, measure, a._jobs_before)
@@ -1037,7 +1061,7 @@ def extend(a, model, measure, probe, inner_hash, clock, nodes, allocation, on_la
                 run["stop"] = "budget"
                 break
             if lay in new_lays:
-                what = {x for x in what if lay not in m.curves.get(x, {})}
+                what = {x for x in what if not m.owner(x, lay)}
             if ext.run_layout(lay, what, feas):
                 on_layout()
     except Terminated:
@@ -1045,9 +1069,6 @@ def extend(a, model, measure, probe, inner_hash, clock, nodes, allocation, on_la
         print("SIGTERM: writing the model from the finished layouts", file=sys.stderr)
     if new_lays:
         m.trim_layouts(new_lays)
-    for x in sample:
-        if m.is_compositional(x):
-            m.fit_inner[x] = inner_hash
     run.update(n_measurements=ext.n_meas, n_layouts=len(ext.layouts), node_h=round(cost(), 4))
     return run
 
@@ -1119,28 +1140,30 @@ def growth_anchors(a, model, measure, inner_hash, stop_check, on_layout, cost, a
     "growth_anchors" entry."""
     m = model
     lays, ns, qs = growth_layouts(a, allocation or m.layouts)
-    sizes = growth_sizes(a, m.sizes)
+    sizes = growth_sizes(a, a.grid)
     outside = [l for l in lays if l not in m.layouts]
+    left_out = m.left_out()
     if outside and probe and a.catalog:
-        cat = [x for x in catalog_algs(a)[0] if x.name in m.algorithms]
+        cat = [x for x in catalog_algs(a)[0] if x.name in m.names()]
         for lay in outside:
             for x in cat:
-                if x.name not in m.left_out and not m.prechecked(x.name, lay) and (not x.inner or inner_hash):
+                if x.name not in left_out and not m.prechecked(x.name, lay) and (not x.inner or inner_hash):
                     probe(lay[0], lay[1], x.name)
             m.anchor_mask(lay, cat)
-    feas = m.feasible() if m.prechecks else None
+    feas = m.feasible() if m.records("pre") else None
     over_limit = getattr(a, "over_limit", None)
     n_over = 0
-    have = {(r["alg"], r["N"], r["ppn"], r["m"]) for r in m.measurements if r.get("growth")}
+    have = {(y.name, r["N"], r["ppn"], r["m"]) for y, r in m.records() if r.get("growth")}
     skipped, plan = [], []
     for lay in lays:
         mask = m.masks.get(lay, 0)
-        for x in m.algorithms:
-            why = "left out" if x in m.left_out else \
-                "restriction" if not m.allowed(x, mask) else \
+        for x in m.names():
+            cur = m.current(x)
+            why = "left out" if x in left_out else \
+                "restriction" if m.mask_of(x) & ~mask else \
                 "precheck" if feas is not None and x not in feas.get(lay, ()) else \
-                "inner selection" if m.is_compositional(x) and (
-                    not inner_hash or (lay in m.curves.get(x, {}) and m.inner_at(x, lay) != inner_hash)) else None
+                "inner selection" if cur.algo.is_compositional and (
+                    not inner_hash or (m.owner(x, lay) and m.owner(x, lay).key() != a.algo_of(x).key())) else None
             if why:
                 skipped.append({"alg": x, "N": lay[0], "ppn": lay[1], "why": why})
                 continue
@@ -1159,7 +1182,7 @@ def growth_anchors(a, model, measure, inner_hash, stop_check, on_layout, cost, a
           f"{len(skipped)} (algorithm, layout) pairs left out, "
           f"{n_over} points beyond the server's buffers left out", file=sys.stderr)
     max_s = getattr(a, "growth_max_s", None)
-    guard = GrowthGuard(m, max_s if max_s is not None else a.timeout / 2, a.timeout, a.batches)
+    guard = GrowthGuard(m, max_s if max_s is not None else a.timeout / 2, a.timeout, a.batches, a.grid)
     rec.update(max_s=guard.max_s, guarded=[], timeouts=[])
     c0 = cost()
     try:
@@ -1218,9 +1241,9 @@ class GrowthGuard:
       power law in N through the two largest smaller N (N > 1) at the same algorithm, ppn and size
       (from one: linear in N); the model's curve of the algorithm at the layout."""
 
-    def __init__(self, model, max_s, timeout, batches):
-        self.m, self.max_s, self.calls = model, max_s, GROWTH_CALLS + batches
-        self.by, self.pos = {}, 0       # (alg, ppn, m) -> {N: [median t_us of each record]}
+    def __init__(self, model, max_s, timeout, batches, sizes):
+        self.m, self.max_s, self.calls, self.sizes = model, max_s, GROWTH_CALLS + batches, list(sizes)
+        self.by, self.pos = {}, {}      # (alg, ppn, m) -> {N: [median t_us of each record]}; key -> records seen
         self.blocked = []               # (alg, N, ppn, m)
         self.earlier = {}
         for run in model.runs:
@@ -1229,11 +1252,12 @@ class GrowthGuard:
                     self.earlier[(x["alg"], x["N"], x["ppn"], x["m"])] = x["after_s"]
 
     def refresh(self):
-        ms = self.m.measurements
-        for r in ms[self.pos:]:
-            self.by.setdefault((r["alg"], r["ppn"], r["m"]), {}).setdefault(r["N"], []).append(
-                float(np.median(r["t_us"])))
-        self.pos = len(ms)
+        for k, x in self.m.models.items():
+            ms = x.data.meas
+            for r in ms[self.pos.get(k, 0):]:
+                self.by.setdefault((x.name, r["ppn"], r["m"]), {}).setdefault(r["N"], []).append(
+                    float(np.median(r["t_us"])))
+            self.pos[k] = len(ms)
 
     def predict_us(self, alg, n, q, s):
         """(the call time in µs, its source), or (None, None)."""
@@ -1250,7 +1274,7 @@ class GrowthGuard:
                 e = min(max(math.log(t2 / t1) / math.log(n2 / n1), 0.0), 3.0)
             return t2 * (n / n2) ** e, f"growth from N={n2} (exponent {e:.2f})"
         try:
-            return float(2 ** self.m.predict(alg, n, q)[self.m.sizes.index(s)]), "model"
+            return float(2 ** self.m.predict(alg, n, q)[self.sizes.index(s)]), "model"
         except Exception:       # no curves of the algorithm to predict from
             return None, None
 
@@ -1335,11 +1359,11 @@ def merge(a):
             k = tag_key(u.tags)
             if k in seen:
                 first, d = seen[k]
-                if d != json.dumps(u.to_dict(), sort_keys=True):
+                if d != json.dumps(variant_to_v6(u), sort_keys=True):
                     sys.exit(f"--merge {path}: unit {tag_str(u.tags)} is also in {first}, with other data "
                              "(measure a unit in one file, or pick one of the two)")
                 continue
-            seen[k] = (path, json.dumps(u.to_dict(), sort_keys=True))
+            seen[k] = (path, json.dumps(variant_to_v6(u), sort_keys=True))
             out.put(u)
     out.save(a.out)
     print(f"{a.out}: {len(out.units)} units: " + "; ".join(tag_str(u.tags) for u in out.units))
@@ -1683,7 +1707,7 @@ def run_unit(a, tags, t_job, shared):
                      + "; ".join(tag_str(u.tags) for u in mf.units) + ")")
     base_hash = hashlib.sha256(open(a.model, "rb").read()).hexdigest()[:16] if a.model else None
     a.maps = param_maps(a, base)
-    inner_text = open(a.inner_selection).read() if a.inner_selection else None
+    inner_text = a.inner_text = open(a.inner_selection).read() if a.inner_selection else None
     inner_hash = file_hash(inner_text_of(inner_text)) if inner_text else None
     journal = Journal(a.log, a.resume)
     srv = None
@@ -1730,7 +1754,8 @@ def run_unit(a, tags, t_job, shared):
         if not v1:
             if base is not None:
                 model = base
-                if model.sizes != [int(x) for x in sizes][:len(model.sizes)]:
+                a.grid = model.sizes or [int(x) for x in sizes]
+                if a.grid != [int(x) for x in sizes][:len(a.grid)]:
                     sys.exit(f"--model {a.model}: its size grid is not this allocation's (a collective with p "
                              "blocks per buffer has a grid per allocation: give every job of the model the same "
                              "--grid-nodes)")
@@ -1739,29 +1764,28 @@ def run_unit(a, tags, t_job, shared):
                              "on an allocation with its ranks per node and at least its nodes)")
             else:
                 cat, bits = catalog_algs(a)
-                model = Model(a.op, sizes, layouts, {"N": [1, nodes], "ppn": [1, ppn_max],
-                                                     "m": [int(sizes[0]), int(sizes[-1])]}, bits, mem=a.launch,
-                              tags=tags)
+                model = select_variant(tags, layouts, {"N": [1, nodes], "ppn": [1, ppn_max],
+                                                       "m": [int(sizes[0]), int(sizes[-1])]}, bits)
+                a.grid = [int(x) for x in sizes]
+            model_of = bind_algos(a, model)
             # this run's jobs in the model: the journal's earlier ones, then this one
             a._jobs_before = len(model.jobs)
             for j in journal.jobs:
                 model.add_job(dict(j, inner_selection=inner_hash))
             this_job = model.add_job(dict(job, end=None, inner_selection=inner_hash, **{
                 k: meta.get(k) for k in ("library", "launch", "topology_warnings", "replay") if k in meta}))
-            if inner_text:
-                model.add_inner_file(inner_text)
 
             def on_reply(req, rep, j):
                 jid = this_job if j is None else a._jobs_before + j
                 alg = req_alg(req, a.op)
                 n, q = req["p"] // req["ppn"], req["ppn"]
                 if req.get("probe"):
-                    model.add_precheck(jid, alg, n, q, rep["status"] == "ok", rep.get("msg", ""))
+                    model_of(alg).data.add_pre(jid, n, q, rep["status"] == "ok", rep.get("msg", ""))
                 elif rep.get("status") == "ok":
-                    model.add_measurement(jid, alg, n, q, req["m"], rep["t_us"], rep["wall_us"],
-                                          inner=inner_hash if model.is_compositional(alg) else None,
-                                          anchor=req.get("tag") == "anchor", growth=req.get("tag") == "growth",
-                                          params=theta_of_req(req, a.op, a.maps[alg]) if alg in a.maps else None)
+                    model_of(alg).data.add_meas(jid, n, q, req["m"], rep["t_us"], rep["wall_us"],
+                                                anchor=req.get("tag") == "anchor", growth=req.get("tag") == "growth",
+                                                params=theta_of_req(req, a.op, a.maps[alg]) if alg in a.maps
+                                                else None)
         else:
             on_reply = None
         measure = make_measure(journal, send, make_req, on_reply)
@@ -1776,7 +1800,7 @@ def run_unit(a, tags, t_job, shared):
             if v1:
                 return write_atomic(a.out, model_v1(a, built[0][3], sizes, nodes, ppn_max, meta, jobs, False, cost))
             if base is None:
-                store_curves(model, built)
+                store_curves(model, built, model_of, a.grid)
             save_unit(a.out, model, a.model)
 
         def on_layout(*_):
@@ -1816,7 +1840,8 @@ def run_unit(a, tags, t_job, shared):
             else:
                 sets = [(0, layouts, a.algs)]
                 if model is not None:
-                    model.algorithms.update({x: bare_info(a, x) for x in a.algs})
+                    for x in a.algs:
+                        a.model_of(x)
             # a set where no algorithm can run (e.g. only in-place ones, which the requests never are)
             for mask, lays, names in sets:
                 if not names:
@@ -1876,7 +1901,7 @@ def run_unit(a, tags, t_job, shared):
     if base is None:
         if not built[0][3].samplers:
             sys.exit(f"stop: {built[0][3].stop} before the first layout was measured; no model written")
-        store_curves(model, built)
+        store_curves(model, built, a.model_of, a.grid)
         complete = len(built) == len(sets) and all(x[3].stop not in ("terminated", "deadline") for x in built) \
             and (growth is None or growth["stop"] == "done")
         run = {"mode": "create", "algs": sorted({x for _, _, names, _ in built for x in names}),
