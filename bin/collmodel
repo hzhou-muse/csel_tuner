@@ -159,17 +159,17 @@ sys.path.insert(0, REPO)
 
 import numpy as np  # noqa: E402
 
-from csel_tuner.algo_params import load_maps, model_maps, theta_of_req  # noqa: E402
+from csel_tuner import model_file  # noqa: E402
+from csel_tuner.algo_params import load_maps, model_maps  # noqa: E402
 from csel_tuner.coll_algo import GENERAL, catalog, catalog_entry, coll_algo, file_hash  # noqa: E402
 from csel_tuner.coll_algo import tree_text as inner_text_of  # noqa: E402
 from csel_tuner.kinds import RECIPES, classify, is_device, is_rooted, is_v  # noqa: E402
 from csel_tuner.layouts import axis_values, size_grid  # noqa: E402
 from csel_tuner.stages import Stages  # noqa: E402
-from csel_tuner.model import FORMAT, ModelFile, variant_to_v6  # noqa: E402
 from csel_tuner.multi import Builder2, MultiSampler, known_sampler  # noqa: E402
 from csel_tuner.restrict import fixed_point, mem_known, plan_sets, precheck, set_name  # noqa: E402
 from csel_tuner.single import Builder, initial_layouts  # noqa: E402
-from csel_tuner.variant import default_tags, select_variant, tag_key, tag_str  # noqa: E402
+from csel_tuner.variant import default_tags, find, select_variant, tag_str  # noqa: E402
 from csel_tuner.server import ServerError  # noqa: E402
 
 VERSION = "collmodel 0.4"
@@ -1296,77 +1296,86 @@ class GrowthGuard:
 
 # ---- the output file -----------------------------------------------------------
 
-_out_files = {}
-
-
 def load_model(path, what="--model"):
-    """The model file at path (exits on an error), its overrides printed once per file."""
+    """The variants of the model file at path (exits on an error), its merges printed once per file."""
+    report = []
     try:
-        f = ModelFile.load(path)
+        vs = model_file.load(path, report)
     except (OSError, ValueError) as e:
         sys.exit(f"{what} {path}: {e}")
-    report_overrides(f)
-    return f
+    if path not in _reported:
+        _reported.add(path)
+        for line in report:
+            print(line, file=sys.stderr)
+    return vs
 
 
 _reported = set()
 
 
-def report_overrides(f):
-    if f.path not in _reported:
-        _reported.add(f.path)
-        for line in f.report_lines():
-            print(line, file=sys.stderr)
-
-
 def save_unit(path, unit, base=None):
-    """Put the unit into the model file at path as one of its own units, keeping the file's
-    others (an existing collmodel/6 file; a JSON model file there is refused, any other file is
-    replaced); with base (--model), the file includes base, so it holds only what this run measured."""
-    f = _out_files.get(path)
-    if f is None:
-        f = ModelFile()
+    """Put the unit into the model file at path as its own block, in place of the file's blocks of
+    the unit, keeping its other blocks (an existing collmodel/7 file; another model file there is
+    refused, any other file replaced); with base (--model), the file includes base, so its blocks
+    hold only the units this run measured."""
+    includes, blocks = [], []
+    try:
+        fmt = model_file.format_of(path)
+    except OSError:
+        fmt = None
+    if fmt == model_file.SELECT:
         try:
-            fmt = ModelFile.format_of(path)
-        except OSError:
-            fmt = None
-        if fmt == FORMAT:
-            f = load_model(path, "--out")
-        elif fmt is not None:
-            sys.exit(f"--out {path}: a {fmt} file; convert it with tools/convert_legacy.py or choose another --out")
-        elif os.path.exists(path):
-            print(f"warning: {path}: not a model file; replacing it", file=sys.stderr)
-        if base and os.path.abspath(base) != os.path.abspath(path) and f.add_include(base, path):
-            print(f"{path}: includes {base}", file=sys.stderr)
-            f.path = path
-            try:
-                f.resolve()
-            except ValueError as e:
-                sys.exit(f"--out {path}: {e}")
-        if f.is_local(unit.tags):
-            print(f"{path}: replacing its unit {tag_str(unit.tags)}", file=sys.stderr)
-        _out_files[path] = f
-    f.put(unit)
-    f.save(path)
+            includes, blocks, _ = model_file.read(path)
+        except ValueError as e:
+            sys.exit(f"--out {path}: {e}")
+    elif fmt is not None:
+        sys.exit(f"--out {path}: a {fmt} file; convert it (tools/convert_v6.py, tools/convert_legacy.py) or "
+                 "choose another --out")
+    elif os.path.exists(path):
+        print(f"warning: {path}: not a model file; replacing it", file=sys.stderr)
+    new_include = False
+    if base and os.path.abspath(base) != os.path.abspath(path) and not any(
+            os.path.realpath(os.path.join(os.path.dirname(path), i["path"])) == os.path.realpath(base)
+            for i in includes):
+        includes = includes + model_file.includes_for([base], path)
+        new_include = True
+        print(f"{path}: includes {base}", file=sys.stderr)
+    at = [i for i, b in enumerate(blocks) if b.key() == unit.key()]
+    if at and path not in _replacing:
+        _replacing.add(path)
+        print(f"{path}: replacing its unit {tag_str(unit.tags)}", file=sys.stderr)
+    if at:
+        blocks = [unit if i == at[0] else b for i, b in enumerate(blocks) if i == at[0] or i not in at]
+    else:
+        blocks.append(unit)
+    model_file.save(path, blocks, includes)
+    if new_include:
+        try:
+            model_file.load(path)
+        except ValueError as e:
+            sys.exit(f"--out {path}: {e}")
+
+
+_replacing = set()
 
 
 def merge(a):
-    """--merge: the units of several model files into one self-contained file (their includes
-    flattened, each file's overrides applied); a unit in two files must be the same."""
-    out, seen = ModelFile(), {}
+    """--merge: the units of several model files into one self-contained file (their includes and
+    repeated blocks merged); a unit in two files must be the same."""
+    out, seen = [], {}
     for path in a.merge:
-        for u in load_model(path, "--merge").units:
-            k = tag_key(u.tags)
-            if k in seen:
-                first, d = seen[k]
-                if d != json.dumps(variant_to_v6(u), sort_keys=True):
+        for u in load_model(path, "--merge"):
+            text = model_file.dumps([u], created="-")
+            if u.key() in seen:
+                first, d = seen[u.key()]
+                if d != text:
                     sys.exit(f"--merge {path}: unit {tag_str(u.tags)} is also in {first}, with other data "
                              "(measure a unit in one file, or pick one of the two)")
                 continue
-            seen[k] = (path, json.dumps(variant_to_v6(u), sort_keys=True))
-            out.put(u)
-    out.save(a.out)
-    print(f"{a.out}: {len(out.units)} units: " + "; ".join(tag_str(u.tags) for u in out.units))
+            seen[u.key()] = (path, text)
+            out.append(u)
+    model_file.save(a.out, out)
+    print(f"{a.out}: {len(out)} units: " + "; ".join(tag_str(u.tags) for u in out))
 
 
 # ---- main ----------------------------------------------------------------------
@@ -1491,7 +1500,7 @@ def parse_args(argv):
     if not a.out and not a.plan:
         ap.error("--out is required (except with --plan)")
     if a.out and not a.out.endswith(".model") and not (a.alg and not a.algs):
-        print(f"warning: --out {a.out}: a model file is collmodel/6 text; name it *.model", file=sys.stderr)
+        print(f"warning: --out {a.out}: a model file is collmodel/7 text; name it *.model", file=sys.stderr)
     if a.legacy:
         ap.error("--convert and --import moved to tools/convert_legacy.py (OLD... --out NEW.model)")
     if a.merge:
@@ -1701,10 +1710,10 @@ def run_unit(a, tags, t_job, shared):
     base = None
     if a.model:
         mf = load_model(a.model)
-        base = mf.get(tags)
+        base = find(mf, tags)
         if base is None:
             sys.exit(f"--model {a.model}: no unit {tag_str(tags)} (its units: "
-                     + "; ".join(tag_str(u.tags) for u in mf.units) + ")")
+                     + "; ".join(tag_str(u.tags) for u in mf) + ")")
     base_hash = hashlib.sha256(open(a.model, "rb").read()).hexdigest()[:16] if a.model else None
     a.maps = param_maps(a, base)
     inner_text = a.inner_text = open(a.inner_selection).read() if a.inner_selection else None
@@ -1783,9 +1792,7 @@ def run_unit(a, tags, t_job, shared):
                     model_of(alg).data.add_pre(jid, n, q, rep["status"] == "ok", rep.get("msg", ""))
                 elif rep.get("status") == "ok":
                     model_of(alg).data.add_meas(jid, n, q, req["m"], rep["t_us"], rep["wall_us"],
-                                                anchor=req.get("tag") == "anchor", growth=req.get("tag") == "growth",
-                                                params=theta_of_req(req, a.op, a.maps[alg]) if alg in a.maps
-                                                else None)
+                                                anchor=req.get("tag") == "anchor", growth=req.get("tag") == "growth")
         else:
             on_reply = None
         measure = make_measure(journal, send, make_req, on_reply)

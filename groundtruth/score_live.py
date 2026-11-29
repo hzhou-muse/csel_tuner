@@ -130,10 +130,12 @@ def switch(a):
 
 
 def load_model(path):
-    """The model file's one unit (collmodel/6; older JSON files convert with tools/convert_legacy.py)."""
-    from csel_tuner.model import ModelFile
+    """The model file's one unit (collmodel/7; older files convert with tools/convert_v6.py and
+    tools/convert_legacy.py)."""
+    from csel_tuner import model_file
+    from csel_tuner.variant import one
     try:
-        return ModelFile.load(path).unit()
+        return one(model_file.load(path))
     except ValueError as e:
         sys.exit(str(e))
 

@@ -120,13 +120,13 @@ sys.path.insert(0, os.path.dirname(HERE))
 import numpy as np  # noqa: E402
 
 from csel_tuner.kinds import canon_condition, has_gpu_coll, has_msg_size, is_device, is_rooted, measured, variants  # noqa: E402
-from csel_tuner.model import ModelFile  # noqa: E402
+from csel_tuner import model_file  # noqa: E402
 import csel_tuner.restrict as restrict  # noqa: E402
 from csel_tuner.restrict import GPU_COLL, GPU_LOCAL, role_layout, set_name, set_prefix  # noqa: E402
 from csel_tuner.single import is_pof2  # noqa: E402
 from csel_tuner.growth import classes as growth_classes, table as growth_table  # noqa: E402
-from csel_tuner.algo_params import is_map_unit, model_maps, size_str  # noqa: E402
-from csel_tuner.variant import input_conditions, parse_sel, tag_key, tag_str  # noqa: E402
+from csel_tuner.algo_params import model_maps, size_str  # noqa: E402
+from csel_tuner.variant import input_conditions, parse_sel, select as select_variants, select_variant, tag_str  # noqa: E402
 from csel_tuner.tree import (CSEL_NAME, cond_depth, file_choice, fit_tree, json_tree, label_tree,  # noqa: E402
                              prune_to, regret_stats, select)
 
@@ -952,16 +952,17 @@ def main(argv=None):
     want = [x for x in (a.colls or "").split(",") if x]
     units = []          # [(path, unit)]
     for path in a.model:
+        report = []
         try:
-            f = ModelFile.load(path)
+            vs = model_file.load(path, report)
         except (OSError, ValueError) as e:
             sys.exit(str(e))
-        for line in f.report_lines():         # units of included files that a later one replaced
+        for line in report:             # blocks merged onto an earlier one of the variant
             print(line, file=sys.stderr)
-        found = [u for u in f.select(sel) if (not want or u.op in want) and not is_map_unit(u)]
+        found = [u for u in select_variants(vs, sel) if (not want or u.op in want) and isinstance(u, select_variant)]
         if not found:
             sys.exit(f"{path}: no unit selected by --unit/--colls (its units: "
-                     + "; ".join(tag_str(u.tags) for u in f.units) + ")")
+                     + "; ".join(tag_str(u.tags) for u in vs) + ")")
         units += [(path, u) for u in found]
         for u in found:                 # two fits of one algorithm: refused before any work
             try:
@@ -1010,17 +1011,18 @@ def main(argv=None):
                              "select one with --unit")
                 seen[base] = (path, m)
     for path in a.also:
+        report = []
         try:
-            also = ModelFile.load(path)
+            also = model_file.load(path, report)
         except (OSError, ValueError) as e:
             sys.exit(str(e))
-        for line in also.report_lines():
+        for line in report:
             print(line, file=sys.stderr)
-        bytag = {tag_key(u.tags): u for u in also.units}
+        bytag = {u.key(): u for u in also}
         for by_mem in colls.values():
             for slot, ums in by_mem.items():
                 for p, m in ums:
-                    O = bytag.get(tag_key(m.tags))
+                    O = bytag.get(m.key())
                     if O is None:
                         print(f"{path}: no unit like {tag_str(m.tags)}; not in the joint fit", file=sys.stderr)
                         continue

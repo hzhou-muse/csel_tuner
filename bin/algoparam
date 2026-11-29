@@ -46,11 +46,11 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
 sys.path.insert(0, REPO)
 
-from csel_tuner.algo_params import is_map_unit, map_tags, param_map, parse_size, rule, size_str  # noqa: E402
+from csel_tuner import model_file  # noqa: E402
+from csel_tuner.algo_params import param_map, parse_size, rule, size_str  # noqa: E402
 from csel_tuner.coll_algo import catalog, catalog_entry, coll_algo  # noqa: E402
 from csel_tuner.kinds import is_device  # noqa: E402
-from csel_tuner.model import ModelFile  # noqa: E402
-from csel_tuner.variant import select_variant, tag_str  # noqa: E402
+from csel_tuner.variant import default_tags, param_variant, put, tag_str  # noqa: E402
 
 VERSION = "algoparam 0.2"
 
@@ -68,38 +68,46 @@ def fit_map(a, op, alg, measurements, fixed):
 
 
 def load(path):
-    """The model file at path (exits on an error), with a line per unit it overrides."""
+    """The variants of the parameter model file at path (exits on an error), with a line per block
+    merged onto an earlier one."""
+    report = []
     try:
-        f = ModelFile.load(path)
+        vs = model_file.load(path, report)
     except (OSError, ValueError) as e:
         sys.exit(str(e))
-    for line in f.report_lines():
+    for line in report:
         print(line, file=sys.stderr)
-    return f
+    return vs
 
 
 def write(a, ops, alg, launch, pm, meas, job, run, sizes, lays, nodes, ppn, leaf):
     """The units of ops into --out (other units of an existing file kept)."""
-    f = load(a.out) if os.path.exists(a.out) else ModelFile()
+    includes, f = [], []
+    if os.path.exists(a.out):
+        try:
+            includes, f, _ = model_file.read(a.out)
+        except ValueError as e:
+            sys.exit(f"--out {a.out}: {e}")
     for i, op in enumerate(ops):
-        tags = map_tags(op, launch)
+        tags = default_tags(op, launch)
         m_op = param_map(alg, pm.rule, pm.consts, pm.fit if i == 0 else {"from": ops[0], "op": op})
-        u = select_variant(tags, lays, {"N": [1, nodes], "ppn": [1, ppn],
-                                        "m": [int(min(sizes or [1])), int(max(sizes or [1]))]})
-        x = u.model(coll_algo(catalog_entry(op, alg, {"func_name": leaf} if leaf else {}), theta=m_op))
+        u = param_variant(tags, lays, {"N": [1, nodes], "ppn": [1, ppn],
+                                       "m": [int(min(sizes or [1])), int(max(sizes or [1]))]})
+        x = u.model(coll_algo(catalog_entry(op, alg, {"func_name": leaf} if leaf else {})))
+        x.fit = m_op
         if i == 0:
             u.jobs = [job] if job else []
             x.data.meas = [dict(r) for r in meas]
             u.runs = [run]
         else:
             u.notes.append(f"param map from {ops[0]}'s calibration")
-        replaced = f.put(u)
+        replaced = put(f, u)
         print(f"{a.out}: {'replaced' if replaced else 'added'} unit {tag_str(tags)}")
     stale = [op for op in followers(f, ops[0], alg, launch) if op not in ops]
     if stale:
         print(f"{a.out}: the earlier {launch} map of {ops[0]} stays on {', '.join(stale)} (not in --also)",
               file=sys.stderr)
-    f.save(a.out)
+    model_file.save(a.out, f, includes)
 
 
 class Context:
@@ -192,7 +200,7 @@ def pick_unit(a, op, alg, units):
     """The unit of FILE to refit: of op, a param map of alg with measurements, of the launch kind
     --launch names, else of one with the same buffers (params.load_maps' rule); without --launch,
     the only one."""
-    found = [u for u in units if u.op == op and is_map_unit(u) and any(x.data.meas for x in u.by_name(alg))]
+    found = [u for u in units if u.op == op and isinstance(u, param_variant) and any(x.data.meas for x in u.by_name(alg))]
     kinds = ", ".join(sorted({u.mem for u in found})) or "none"
     what = f"--refit {a.refit}: {op} {alg}"
     if a.launch is None:
@@ -216,9 +224,9 @@ def followers(f, op, alg, launch):
     """The collectives whose unit in f, of that launch kind, carries op's map (an --also of the
     calibration: its fit is {"from": op})."""
     out = []
-    for u in f.units:
+    for u in f:
         pm = map_dict(u, alg)
-        if is_map_unit(u) and u.mem == launch and u.op != op and (pm.get("fit") or {}).get("from") == op:
+        if isinstance(u, param_variant) and u.mem == launch and u.op != op and (pm.get("fit") or {}).get("from") == op:
             out.append(u.op)
     return out
 
@@ -229,8 +237,8 @@ def map_dict(u, alg):
     for x in u.by_name(alg):
         if getattr(x, "stale_map", None):
             return x.stale_map
-        if isinstance(x.algo.theta, param_map):
-            return x.algo.theta.to_dict()
+        if isinstance(x.fit, param_map):
+            return x.fit.to_dict()
     return {}
 
 
@@ -238,7 +246,7 @@ def refit(a, ops, alg, fixed):
     """Refit ops[0]'s map from one unit of FILE; returns ops too: without --also, those of FILE's
     units that carry the map (refitted with it, so that a family's units agree)."""
     f = load(a.refit)
-    u = pick_unit(a, ops[0], alg, f.units)
+    u = pick_unit(a, ops[0], alg, f)
     if not a.also:
         more = [op for op in followers(f, ops[0], alg, u.mem) if op in a.mod.FAMILY
                 and a.mod.FAMILY[op] == a.mod.FAMILY[ops[0]]]

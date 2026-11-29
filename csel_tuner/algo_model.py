@@ -38,10 +38,10 @@ class algo_model:
     def name(self):
         return self.algo.name
 
-    def merge(self, later, shift=0):
-        """later's records onto this one's (later's job indices shifted by shift); the fit is the
-        subclass's business."""
-        self.data.merge(later.data, shift, self.meas_key)
+    def merge(self, later, jobmap=None):
+        """later's records onto this one's (later's job indices mapped by jobmap, {} or None: kept);
+        the fit is the subclass's business."""
+        self.data.merge(later.data, jobmap, self.meas_key)
 
     @staticmethod
     def meas_key(r):
@@ -54,14 +54,18 @@ class algo_model:
 class select_model(algo_model):
     """An algo_model for selection: its fit is an algo_fit (or None)."""
 
-    def merge(self, later, shift=0):
-        """Measurements merge (algo_data.merge); curves never do: with measurements in both, the
-        curves are refit on this fit's grid (else later's); otherwise later's fit, if it has one,
-        replaces this one's."""
-        both = bool(self.data.meas) and bool(later.data.meas)
+    def merge(self, later, jobmap=None):
+        """Measurements merge (algo_data.merge); curves never do. Later's fit replaces this one's
+        where later has every measurement key this one has (it was fitted on all of them, e.g. a
+        later block of the whole variant); with measurements in both otherwise, the curves are refit
+        on the grid (this fit's, else later's)."""
+        mine = {self.meas_key(r) for r in self.data.meas}
+        covers = mine <= {self.meas_key(r) for r in later.data.meas}
         grid = (self.fit or later.fit).sizes if (self.fit or later.fit) else None
-        super().merge(later, shift)
-        if both and grid is not None:
+        super().merge(later, jobmap)
+        if later.fit is not None and covers:
+            self.fit = later.fit
+        elif mine and later.data.meas and grid is not None:
             self.fit = algo_fit.refit(self.data, grid)
         elif later.fit is not None:
             self.fit = later.fit
@@ -95,8 +99,8 @@ class param_model(algo_model):
     def meas_key(r):
         return (r["N"], r["ppn"], r["m"], record_kind(r), tuple(sorted((r.get("params") or {}).items())))
 
-    def merge(self, later, shift=0):
-        super().merge(later, shift)
+    def merge(self, later, jobmap=None):
+        super().merge(later, jobmap)
         if later.fit is not None:
             self.fit = later.fit
 
@@ -160,15 +164,16 @@ class algo_data:
     def prechecked(self, lay):
         return tuple(lay) in self.last_prechecks()
 
-    def merge(self, later, shift=0, key=None):
-        """later's records onto these, its job indices shifted by shift: a measurement key (key(r),
-        default (N, ppn, m, kind)) where later has any loses all of its earlier records; a layout
-        where later has a precheck loses the earlier ones."""
+    def merge(self, later, jobmap=None, key=None):
+        """later's records onto these, its job indices mapped by jobmap ({later index: index}; None:
+        kept): a measurement key (key(r), default (N, ppn, m, kind)) where later has any loses all of
+        its earlier records; a layout where later has a precheck loses the earlier ones."""
         key = key or algo_model.meas_key
-        moved = [dict(r, job=r["job"] + shift) for r in later.meas]
+        jm = (lambda j: j) if jobmap is None else jobmap.__getitem__
+        moved = [dict(r, job=jm(r["job"])) for r in later.meas]
         drop = {key(r) for r in moved}
         self.meas = [r for r in self.meas if key(r) not in drop] + moved
-        moved = [dict(r, job=r["job"] + shift) for r in later.pre]
+        moved = [dict(r, job=jm(r["job"])) for r in later.pre]
         drop = {(r["N"], r["ppn"]) for r in moved}
         self.pre = [r for r in self.pre if (r["N"], r["ppn"]) not in drop] + moved
 

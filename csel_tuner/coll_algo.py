@@ -77,7 +77,7 @@ class coll_algo:
         (inner=<tree hash>); for auto, tree=<tree hash>."""
         out = [self.name]
         if isinstance(self.theta, dict) and self.theta:
-            out.append("theta=" + ",".join("%s:%s" % (k, self.theta[k]) for k in sorted(self.theta)))
+            out.append("theta=" + ",".join("%s:%s" % (k, json.dumps(self.theta[k])) for k in sorted(self.theta)))
         elif self.theta is not None and not isinstance(self.theta, dict):
             out.append("map=%s@%s" % (self.theta.rule, self.theta.hash))
         if self.inner is not None:

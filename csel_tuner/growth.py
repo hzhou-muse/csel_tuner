@@ -124,7 +124,7 @@ def table(model, cls):
 
 
 def main(argv=None):
-    from csel_tuner.model import ModelFile
+    from csel_tuner import model_file
     from csel_tuner.variant import tags_match
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("model", nargs="+")
@@ -133,7 +133,7 @@ def main(argv=None):
     a = ap.parse_args(argv)
     sel = dict(kv.split("=", 1) for kv in a.unit.split(",")) if a.unit else None
     for path in a.model:
-        for u in ModelFile.load(path).units:
+        for u in model_file.load(path):
             if sel and not tags_match(u.tags, sel):
                 continue
             cls = classes(u, a.linear_above)

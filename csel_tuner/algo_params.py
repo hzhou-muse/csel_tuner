@@ -3,7 +3,7 @@
     pm = param_map.default("bcast", "circ_graph")     # the rule with its default constants
     pm.theta(p=64, m=1 << 20)                         # {"chunk_size": 131072, "q_len": 8}
     pm.req_cvars("bcast", 64, 1 << 20)                # {"cvar.MPIR_CVAR_BCAST_CIRC_GRAPH_CHUNK_SIZE": 131072, ...}
-    maps = load_maps("cg.model", "bcast", "host")     # {alg: param_map} of a param-map file
+    maps = load_maps("cg.model", "bcast", "host")     # {alg: param_map} of a parameter model file
 
 A param map is the function theta*(comm_size, msg_size) -> the algorithm's leaf parameters. It is
 a rule (a fixed expression, per algorithm family), the rule's version and its site constants;
@@ -58,8 +58,7 @@ class param_map:
 
     @property
     def hash(self):
-        text = json.dumps({"alg": self.alg, "rule": self.rule, "version": self.version, "consts": self.consts},
-                          sort_keys=True)
+        text = json.dumps({"rule": self.rule, "version": self.version, "consts": self.consts}, sort_keys=True)
         return hashlib.sha256(text.encode()).hexdigest()[:16]
 
     def to_dict(self):
@@ -114,33 +113,23 @@ def theta_of_req(req, op, pm):
 
 
 def model_maps(model):
-    """{alg: param_map} of a variant's models measured at a map."""
+    """{alg: param_map} of a selection variant's models measured at a map."""
     return {x.name: x.algo.theta for x in model.models.values() if isinstance(x.algo.theta, param_map)}
 
 
 def load_maps(path, op, launch):
-    """{alg: param_map} of a param-map file (algoparam's output) for one collective and launch kind:
-    the units of that launch kind, else of one with the same buffers (gpu and device)."""
+    """{alg: param_map} of a parameter model file (collparam/1, algoparam's output) for one
+    collective and launch kind: its variants of that launch kind, else of one with the same buffers
+    (gpu and device)."""
     from .kinds import is_device
-    from .model import ModelFile
-    units = [u for u in ModelFile.load(path).units if u.tags.get("coll") == op and is_map_unit(u)]
-    same = [u for u in units if u.tags.get("launch") == launch] or \
-        [u for u in units if is_device(u.tags.get("launch")) == is_device(launch)]
+    from . import model_file
+    from .variant import param_variant
+    units = [u for u in model_file.load(path) if isinstance(u, param_variant) and u.coll == op]
+    same = [u for u in units if u.launch == launch] or [u for u in units if is_device(u.launch) == is_device(launch)]
     out = {}
     for u in same:
-        out.update(model_maps(u))
+        out.update({x.name: x.fit for x in u.models.values() if isinstance(x.fit, param_map)})
     return out
-
-
-def map_tags(op, launch):
-    """The tags of a param-map unit (algoparam's output): a model unit's, plus kind=param_map, so
-    that it never takes the place of the collective's model in a file."""
-    from .variant import default_tags
-    return dict(default_tags(op, launch), kind="param_map")
-
-
-def is_map_unit(u):
-    return u.tags.get("kind") == "param_map"
 
 
 _RULES = {}

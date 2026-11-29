@@ -822,6 +822,7 @@ python3 tests/test_algo_model.py  # algo_model: data and fit apart, refit from m
 python3 tests/test_collection.py  # colltree over several collectives and variants, --colls, --with, staleness
 python3 tests/test_params.py     # param maps: rule modules, version check, params lines, algoparam --refit (--launch), colltree leaves
 python3 tests/test_param_circ_graph.py  # the circ_graph rule: its output pinned for its version, the calibration fit
+python3 tests/test_model_file.py # collmodel/7 and collparam/1: round trip, hand edits, errors, a block cut short, merge on load, append
 ```
 
 They also run under pytest.
