@@ -291,35 +291,6 @@ class LayoutModel:
             a = np.array([np.median(pad[i:i + smooth]) for i in range(len(a))])
         return np.clip(a, -0.5, 10.0)
 
-    def to_json(self, sizes):
-        """Model file content (format collmodel/1): every measured layout's
-        curve on the size grid, and a(m) per class."""
-        r = lambda v: [round(float(x), 6) for x in v]
-        return {
-            "format": "collmodel/1",
-            "inputs": ["N", "ppn", "m"],
-            "output": "t_us",
-            "model": {
-                "type": "layout-grid-pof2",
-                "sizes": [int(m) for m in sizes],
-                "layouts": [{"N": n, "ppn": p, "log2_t": r(self.curves[(n, p)])} for n, p in sorted(self.curves)],
-                "penalty": {"form": "1 + a*s", "a_intra": None if self.a[True] is None else r(self.a[True]),
-                            "a_inter": None if self.a[False] is None else r(self.a[False])},
-            },
-        }
-
-    @classmethod
-    def from_json(cls, d):
-        m = d["model"]
-        self = cls.__new__(cls)
-        self.curves = {(l["N"], l["ppn"]): np.array(l["log2_t"]) for l in m["layouts"]}
-        self.penalty = True
-        self.a = {True: m["penalty"]["a_intra"], False: m["penalty"]["a_inter"]}
-        self.a = {k: None if v is None else np.array(v) for k, v in self.a.items()}
-        nsz = len(m["sizes"])
-        self.S = {lay: self.depen(y, self.a_for(lay[0] == 1, nsz), lay) for lay, y in self.curves.items()}
-        return self
-
     def predict(self, n, ppn):
         intra = n == 1
         src = [l for l in self.S if (l[0] == 1) == intra] or list(self.S)
