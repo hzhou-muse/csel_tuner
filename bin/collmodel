@@ -15,122 +15,69 @@ from csel_tuner.variant import tag_str  # noqa: E402
 
 def parse_args(argv):
     ap = argparse.ArgumentParser(description="Build models T(N, ppn, m) of a collective's algorithms (docs/usage.md, section 6).")
-    ap.add_argument("--colls", "--coll", metavar="COLL[:VARIANT],...", help="the units to measure, one after "
-                    "another: COLL alone (not in place, --counts), COLL:all (every in-place setting the "
-                    "collective takes), or COLL:K=V+K=V with inplace=0|1 and counts=uniform|linear|onebig; "
-                    "e.g. allreduce:all,alltoallv:counts=linear,bcast. With several units: --algs all, and --log "
-                    "is a directory with one journal per unit")
-    ap.add_argument("--op", default="bcast", help="the collective to measure: an operation of the server "
-                    "(its info record lists them), e.g. bcast, allreduce, allgather, alltoallv (default bcast)")
-    ap.add_argument("--counts", default="uniform", choices=["uniform", "linear", "onebig"],
-                    help="v-operations: the per-member blocks, with m the mean block (default uniform)")
-    ap.add_argument("--inplace", action="store_true", help="measure with MPI_IN_PLACE (mpisrv inplace=1), for the "
-                    "operations that allow it")
-    ap.add_argument("--algs", "--alg", help="the algorithms, comma-separated (one: builder v1; several: builder "
-                    "v2, for selection); all: every algorithm in --catalog")
-    ap.add_argument("--exclude-algs", default="", metavar="A,B", help="leave these catalog algorithms out of "
-                    "--algs all (e.g. one that hangs)")
-    ap.add_argument("--out", help="model file to write (collmodel/7 text, name it *.model): each unit is "
-                    "appended to it when its run ends (a block of a unit the file has merges onto it when read). "
-                    "With --model, it includes the --model file (include MODEL sha256=...) and holds only the "
-                    "units this run measured")
-    ap.add_argument("--model", metavar="MODEL", help="add to this run's unit (the one with its tags: --op, "
-                    "--inplace, --counts, --mem) in this model file (collmodel/7): the algorithms of "
-                    "--algs that it does not have, and the layouts of --layouts")
-    ap.add_argument("--layouts", metavar="NxPPN,...", help="with --model: layouts of this allocation, also beyond "
-                    "the model's, at which to measure its algorithms: those --algs names if it has them, else all, "
-                    "up to --max-stage, a compositional one only with --inner-selection")
-    ap.add_argument("--grid-nodes", type=int, metavar="N", help="the size grid of a collective with p blocks per "
-                    "buffer as on an allocation of N nodes, whatever this job's: the same value in every job of a "
-                    "model grown over job sizes, the largest that will sample it")
-    ap.add_argument("--anchors", type=int, default=3, help="with --model: layouts at which to remeasure a few "
-                    "points of the best algorithms, for the drift between jobs (0: none)")
-    ap.add_argument("--drift-tol", type=float, default=1.10, help="warn when an anchor moved more than this")
+    ap.add_argument("--colls", "--coll", metavar="COLL[:VARIANT],...")
+    ap.add_argument("--op", default="bcast")
+    ap.add_argument("--counts", default="uniform", choices=["uniform", "linear", "onebig"])
+    ap.add_argument("--inplace", action="store_true")
+    ap.add_argument("--algs", "--alg")
+    ap.add_argument("--exclude-algs", default="", metavar="A,B")
+    ap.add_argument("--out")
+    ap.add_argument("--model", metavar="MODEL")
+    ap.add_argument("--layouts", metavar="NxPPN,...")
+    ap.add_argument("--grid-nodes", type=int, metavar="N")
+    ap.add_argument("--anchors", type=int, default=3)
+    ap.add_argument("--drift-tol", type=float, default=1.10)
     g = ap.add_argument_group("growth anchors")
-    g.add_argument("--growth-anchors", action="store_true", help="after the sampling, measure every modeled "
-                   "algorithm at a fixed set of points (N ladder x ppn classes x latency and bandwidth sizes), "
-                   "for scaling fits; the fit skips them. With --model alone: top up a model's anchors")
-    g.add_argument("--growth-n", metavar="N,...", help="the anchors' node counts (default: powers of two from 2 "
-                   "up to the allocation; N=1 is always added)")
-    g.add_argument("--growth-ppn", metavar="PPN,...", help="the anchors' ranks per node (default: 1, the largest "
-                   "power of two <= sqrt(ppn_max), ppn_max)")
-    g.add_argument("--growth-sizes", metavar="M,...", help="the anchors' sizes, snapped to the grid, k/M "
-                   "suffixes allowed (default: 1k,4k,16k and the largest size /16 and /4)")
-    g.add_argument("--growth-max-s", type=float, metavar="SEC", help="leave out an anchor whose request is predicted "
-                   "to take longer than this, and the larger points of the algorithm after one left out or timed "
-                   "out (default: half of --timeout)")
-    ap.add_argument("--plan", action="store_true", help="print the units (--colls/--op, --launch) with their "
-                    "algorithms by stage (from the inner calls in --catalog) and the trees each needs; no run")
-    ap.add_argument("--max-stage", type=int, help="with --model: add only algorithms up to this stage (--plan); "
-                    "an explicit --algs above it is refused")
-    ap.add_argument("--merge", action="append", default=[], metavar="MODEL",
-                    help="combine the units of these model files into one self-contained --out (includes "
-                    "flattened; a unit in two files must be the same)")
-    ap.add_argument("--convert", "--import", dest="legacy", action="append", default=[], metavar="MODEL",
-                    help=argparse.SUPPRESS)
-    ap.add_argument("--catalog", metavar="PATH", help="the build's src/mpi/coll/coll_algorithms.txt: "
-                    "restriction sets, with a precheck")
-    ap.add_argument("--compositional", help="when creating a model: algorithms to leave for later, "
-                    "comma-separated (default: those with an inner key in coll_algorithms.txt)")
-    ap.add_argument("--probe-m", type=int, default=1024, help="message size of the precheck calls")
-    ap.add_argument("--param-map", metavar="MODEL", help="bin/algoparam's param maps: each mapped algorithm "
-                    "is measured at theta*(comm_size, msg_size), set per request through its parameter CVARs")
-    ap.add_argument("--inner-selection", metavar="JSON", help="the tuning file loaded in the launch "
-                    "(MPIR_CVAR_COLL_SELECTION_JSON_FILE) for a compositional algorithm's inner calls")
-    ap.add_argument("--budget-h", type=float, help="per unit: stop after this many wall-clock hours, all jobs "
-                    "(default: none, the builder stops at its target, a plateau or when every layout is measured; "
-                    "--deadline and SIGTERM stop a job, --resume continues)")
-    ap.add_argument("--budget-node-h", type=float, help="per unit, in node-hours of the allocation (deprecated: "
-                    "--budget-h; replay experiments use it)")
-    ap.add_argument("--tau-med", type=float, default=0.05, help="v1: stop when the estimated median error is below this")
-    ap.add_argument("--tau-p90", type=float, default=0.20, help="v1: ... and the estimated p90 error is below this")
-    ap.add_argument("--tau-gm", type=float, default=1.02, help="v2: stop when the estimated geomean regret is below this")
-    ap.add_argument("--tau-p95", type=float, default=1.10, help="v2: ... and the estimated p95 regret is below this")
-    ap.add_argument("--prune", type=float, default=2.0, help="v2: skip sizes predicted this much slower than the "
-                    "best (0: off)")
-    ap.add_argument("--seed", type=int, default=0, help="random checks (and replay noise)")
+    g.add_argument("--growth-anchors", action="store_true")
+    g.add_argument("--growth-n", metavar="N,...")
+    g.add_argument("--growth-ppn", metavar="PPN,...")
+    g.add_argument("--growth-sizes", metavar="M,...")
+    g.add_argument("--growth-max-s", type=float, metavar="SEC")
+    ap.add_argument("--plan", action="store_true")
+    ap.add_argument("--max-stage", type=int)
+    ap.add_argument("--merge", action="append", default=[], metavar="MODEL")
+    ap.add_argument("--catalog", metavar="PATH")
+    ap.add_argument("--compositional")
+    ap.add_argument("--probe-m", type=int, default=1024)
+    ap.add_argument("--param-map", metavar="MODEL")
+    ap.add_argument("--inner-selection", metavar="JSON")
+    ap.add_argument("--budget-h", type=float)
+    ap.add_argument("--budget-node-h", type=float)
+    ap.add_argument("--tau-med", type=float, default=0.05)
+    ap.add_argument("--tau-p90", type=float, default=0.20)
+    ap.add_argument("--tau-gm", type=float, default=1.02)
+    ap.add_argument("--tau-p95", type=float, default=1.10)
+    ap.add_argument("--prune", type=float, default=2.0)
+    ap.add_argument("--seed", type=int, default=0)
     g = ap.add_argument_group("interruptions")
-    g.add_argument("--log", help="journal of every measurement (needed for --resume)")
-    g.add_argument("--resume", action="store_true", help="continue the run journaled in --log")
-    g.add_argument("--deadline", type=float, help="seconds after the start by which the job must be done")
+    g.add_argument("--log")
+    g.add_argument("--resume", action="store_true")
+    g.add_argument("--deadline", type=float)
     g = ap.add_argument_group("live")
-    g.add_argument("--launcher", help="command prefix that starts the server; mpisrv and max-m are appended")
-    g.add_argument("--site", help="launch through launch/config.sh with launch/sites/SITE.sh "
-                   "(needs --nodes and --ppn)")
-    g.add_argument("--nodes", type=int, help="with --site: nodes of the launch")
-    g.add_argument("--ppn", type=int, help="with --site: ranks per node of the launch")
+    g.add_argument("--launcher")
+    g.add_argument("--site")
+    g.add_argument("--nodes", type=int)
+    g.add_argument("--ppn", type=int)
     g.add_argument("--env", action="append", default=[], metavar="KEY=VALUE")
-    g.add_argument("--switch", default="auto", choices=["auto", "request", "launch"],
-                   help="select the algorithm per request (cvar.*, needs the runtime CVAR switch) or for the "
-                        "launch (environment); auto: per request when the server supports it")
-    g.add_argument("--server", default=os.path.join(REPO, "server", "mpisrv"), help="mpisrv binary")
-    g.add_argument("--launch", metavar="KIND,...", help="launch kinds, one server launch each, its units one "
-                   "after another: host (host buffers), gpu (mpisrv --mem device, built with GPU=..., one GPU "
-                   "per rank, MPIR_CVAR_ENABLE_GPU_COLL=1), device (device buffers without GPU_COLL); with "
-                   "--site, LAUNCH=<kind> for launch/config.sh (default: --mem)")
-    g.add_argument("--mem", default="host", choices=["host", "device"], help="the launch kind when --launch is "
-                   "not given: host or device (the older device kind)")
+    g.add_argument("--switch", default="auto", choices=["auto", "request", "launch"])
+    g.add_argument("--server", default=os.path.join(REPO, "server", "mpisrv"))
+    g.add_argument("--launch", metavar="KIND,...")
+    g.add_argument("--mem", default="host", choices=["host", "device"])
     g.add_argument("--max-m", type=int, default=1 << 26)
     g.add_argument("--batches", type=int, default=5)
     g.add_argument("--sync", default="call", choices=["call", "batch"])
     g.add_argument("--timeout", type=float, default=300)
-    g.add_argument("--rewarm-gap", type=float, default=0.05,
-                   help="seconds of driver idle time after which a batch starts with a re-warm request")
+    g.add_argument("--rewarm-gap", type=float, default=0.05)
     g = ap.add_argument_group("replay")
-    g.add_argument("--replay", action="store_true", help="replay recorded data in replay/data (see replay/README.md)")
-    g.add_argument("--replay-nodes", type=int, metavar="N", help="replay as on an allocation of N nodes")
-    g.add_argument("--replay-alias", action="append", default=[], metavar="NAME=REC@single|multi|hier",
-                   help="replay algorithm NAME from the recorded REC, runnable only on single-node, multi-node, "
-                        "or multi-node layouts with several ranks per node (hier); e.g. release_gather=auto@single "
-                        "(MPICH's default on one node)")
+    g.add_argument("--replay", action="store_true")
+    g.add_argument("--replay-nodes", type=int, metavar="N")
+    g.add_argument("--replay-alias", action="append", default=[], metavar="NAME=REC@single|multi|hier")
     ap.set_defaults(cvar_values=None, maps={})     # cvar_values from the server's info record, in live(); maps in run_unit
     a = ap.parse_args(argv)
     if not a.out and not a.plan:
         ap.error("--out is required (except with --plan)")
     if a.out and not a.out.endswith(".model"):
         print(f"warning: --out {a.out}: a model file is collmodel/7 text; name it *.model", file=sys.stderr)
-    if a.legacy:
-        ap.error("--convert and --import moved to tools/convert_legacy.py (OLD... --out NEW.model)")
     if a.merge:
         return a
     if a.plan:

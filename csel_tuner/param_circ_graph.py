@@ -67,11 +67,10 @@ def check(c, cvar_values, device):
 # ---- calibration ------------------------------------------------------------------------------
 
 def add_args(g):
-    g.add_argument("--rows", help="the chunk rows: LAYOUT:SIZES;... (default "
-                   "1xP:16K,64K,4M,64M;2x1:16K,64K,4M,64M;NxP:256K,512K,1M; N, P: the allocation)")
-    g.add_argument("--qlen", default="2,4,8,16,32", help="q_len values to sweep at the rule's chunk ('' for none)")
-    g.add_argument("--qlen-at", help="where to sweep q_len, LAYOUT:SIZES;... (default NxP:16M,64M)")
-    g.add_argument("--pct", type=float, default=98, help="the fit minimizes this percentile of regret")
+    g.add_argument("--rows")
+    g.add_argument("--qlen", default="2,4,8,16,32")
+    g.add_argument("--qlen-at")
+    g.add_argument("--pct", type=float, default=98)
 
 
 def parse_rows(text, nodes, ppn):
