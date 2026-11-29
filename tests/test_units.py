@@ -85,7 +85,7 @@ def test_fit_cache():
         path = os.path.join(tmp, "m.model")
         model_file.save(path, [m])
         text = open(path).read()
-        assert "\n    penalty intra 0" in text and "\n    penalty inter -\n" in text
+        assert "\n      penalty intra 0" in text and "\n      penalty inter -\n" in text
         fit_a, single.LayoutModel.fit_a = single.LayoutModel.fit_a, None     # fails if called
         try:
             assert np.allclose(load(path).predict("ring", 1, 10), fresh)

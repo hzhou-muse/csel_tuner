@@ -238,7 +238,10 @@ def _block_lines(v):
     out += ["  run " + _js(r) for r in v.runs]
     param = isinstance(v, param_variant)
     for x in v.models.values():
-        out += ["  @algo " + _algo_header(x, param)] + ["    " + s for s in _algo_lines(x, grid, param)]
+        out += ["  @algo " + _algo_header(x, param)] + ["    " + s for s in _algo_lines(x, param)]
+        for sec, lines in (("@fit", _fit_lines(x, grid, param)), ("@data", _data_lines(x, param))):
+            if lines:
+                out += ["    " + sec] + ["      " + s for s in lines]
     out.append("@end")
     return out
 
@@ -258,22 +261,28 @@ def _algo_header(x, param):
     return _name(x.name, "algorithm") + k[len(x.name):]
 
 
-def _algo_lines(x, grid, param):
+def _algo_lines(x, param):
+    """The identity lines: info, and the param map a selection file's map= names."""
     a, out = x.algo, []
     info = {"restrictions": a.restrictions}
     if a.entry is not None:
         info = {"leaf": a.entry.keys.get("func_name"), "restrictions": a.restrictions,
                 "inner": [str(i) for i in a.entry.inner]}
     out.append("info " + _js(info))
-    pm = a.theta if isinstance(a.theta, param_map) else x.fit if param and isinstance(x.fit, param_map) else None
-    if pm is not None:
-        out.append("map " + _js(pm.to_dict()))
-    elif param and getattr(x, "stale_map", None):
-        out.append("map " + _js(x.stale_map))
-    names = sorted({k for r in x.data.meas for k in (r.get("params") or {})}) if param else []
-    if names:
-        out.append(" ".join(["params"] + [_name(n, "parameter") for n in names]))
-    if isinstance(x.fit, algo_fit) and x.fit.curves:
+    if isinstance(a.theta, param_map):
+        out.append("map " + _js(a.theta.to_dict()))
+    return out
+
+
+def _fit_lines(x, grid, param):
+    """The @fit lines (algo_fit or, in a parameter file, the param map)."""
+    out = []
+    if param:
+        if isinstance(x.fit, param_map):
+            out.append("map " + _js(x.fit.to_dict()))
+        elif getattr(x, "stale_map", None):
+            out.append("map " + _js(x.stale_map))
+    elif isinstance(x.fit, algo_fit) and x.fit.curves:
         if list(x.fit.sizes) != list(grid or []):
             out.append(" ".join(["grid"] + [_num(m) for m in x.fit.sizes]))
         p = x.fit.layout_model().a
@@ -281,6 +290,15 @@ def _algo_lines(x, grid, param):
             out.append(" ".join(["penalty", cls] + (["-"] if p[k] is None else [_num(round(float(y), 6)) for y in p[k]])))
         for lay, c in sorted(x.fit.curves.items()):
             out.append(" ".join(["curve", _lay(*lay)] + [_num(round(float(y), 6)) for y in c]))
+    return out
+
+
+def _data_lines(x, param):
+    """The @data lines (algo_data): params, meas, pre."""
+    out = []
+    names = sorted({k for r in x.data.meas for k in (r.get("params") or {})}) if param else []
+    if names:
+        out.append(" ".join(["params"] + [_name(n, "parameter") for n in names]))
     for r in x.data.meas:
         out.append(_meas_line(r, names))
     for r in x.data.pre:
@@ -470,8 +488,8 @@ def _block(lines, s, e, cls, trees, path):
             if key == "@algo":
                 if algo is not None:
                     _finish_algo(v, algo, grid, trees, fail)
-                algo = {"head": rest, "info": {}, "map": None, "params": [], "meas": [], "pre": [], "curves": {},
-                        "penalty": {}, "grid": None}
+                algo = {"head": rest, "section": None, "seen": set(), "info": {}, "map": None, "fit_map": None,
+                        "params": [], "meas": [], "pre": [], "curves": {}, "penalty": {}, "grid": None}
             elif algo is None:
                 if key == "layouts":
                     v.layouts = sorted(tuple(_parse_lay(x)) for x in f)
@@ -516,11 +534,27 @@ def _block(lines, s, e, cls, trees, path):
 _FLAGS = re.compile(r"^(a?)(g?)$")
 
 
+_SECTIONS = {None: ("info", "map"), "@fit": ("grid", "penalty", "curve", "map"), "@data": ("params", "meas", "pre")}
+
+
 def _algo_line(a, key, rest, f, fail):
+    if key in ("@fit", "@data"):
+        if rest:
+            fail("%s takes nothing" % key)
+        if key in a["seen"]:
+            fail("%s twice in an @algo section" % key)
+        a["section"] = key
+        a["seen"].add(key)
+        return
+    sec = a["section"]
+    if key not in _SECTIONS[sec]:
+        where = [s or "@algo" for s in _SECTIONS if key in _SECTIONS[s]]
+        fail("%s line in %s (it belongs in %s)" % (key, sec or "@algo", " or ".join(where))
+             if where else "unknown @algo line %r" % key)
     if key == "info":
         a["info"] = json.loads(rest)
     elif key == "map":
-        a["map"] = json.loads(rest)
+        a["fit_map" if sec else "map"] = json.loads(rest)
     elif key == "params":
         a["params"] = f
     elif key == "grid":
@@ -553,8 +587,6 @@ def _algo_line(a, key, rest, f, fail):
             fail("pre needs N ppn ok(0/1) job [msg]")
         a["pre"].append({"N": int(parts[0]), "ppn": int(parts[1]), "ok": parts[2] == "1",
                          "msg": parts[4] if len(parts) > 4 else "", "job": int(parts[3])})
-    else:
-        fail("unknown @algo line %r" % key)
 
 
 def _finish_algo(v, a, grid, trees, fail):
@@ -570,6 +602,11 @@ def _finish_algo(v, a, grid, trees, fail):
             fail("%s: tree %s is not in the file" % (name, h))
         return trees[h]
     stale = None
+    if isinstance(v, param_variant):
+        if a["map"] is not None:
+            fail("%s: a map line outside @fit in a parameter file (its fit is the map)" % name)
+    elif a["fit_map"] is not None:
+        fail("%s: a map line in @fit of a selection file (map= names the map, outside @fit)" % name)
     if name == "auto":
         algo = coll_algo.auto(v.coll, tree(args["tree"]) if "tree" in args else None, info.get("restrictions", ()))
     else:
@@ -591,15 +628,17 @@ def _finish_algo(v, a, grid, trees, fail):
             if a["map"] is None:
                 fail("%s: map=%s without its map line" % (name, args["map"]))
             theta = param_map.from_dict(name, a["map"])
+        elif a["map"] is not None:
+            fail("%s: a map line without map= in its key" % name)
         inner = None
         if "inner" in args:
             inner = coll_algo.auto(v.coll, None if args["inner"] == "auto" else tree(args["inner"]))
         algo = coll_algo(entry, theta, inner)
-        if a["map"] is not None and theta is None:     # a parameter model's fit
+        if a["fit_map"] is not None:                   # a parameter model's fit
             try:
-                pm = param_map.from_dict(name, a["map"])
+                pm = param_map.from_dict(name, a["fit_map"])
             except ValueError:
-                pm, stale = None, a["map"]
+                pm, stale = None, a["fit_map"]
             a["fit"] = pm
     want = a["head"].strip()
     if not isinstance(v, param_variant) and algo.key() != " ".join(words):
