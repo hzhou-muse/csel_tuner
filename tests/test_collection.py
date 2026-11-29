@@ -15,7 +15,10 @@ import numpy as np
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, REPO)
 
-from csel_tuner.model import Model, ModelFile, default_tags  # noqa: E402
+from csel_tuner.coll_algo import coll_algo  # noqa: E402
+from csel_tuner import model_file  # noqa: E402
+from csel_tuner.variant import default_tags  # noqa: E402
+from helpers import named, variant  # noqa: E402
 from csel_tuner.tree import json_choice  # noqa: E402
 
 LAYOUTS = [(1, 2), (1, 4), (2, 1), (2, 2), (2, 4), (4, 2)]
@@ -27,26 +30,29 @@ OLD_INNER = json.dumps({"name=ibcast-intra-0": {"algorithm=MPIR_Ibcast_intra_sch
 
 
 def alg(inner=()):
-    return {"leaf": None, "restrictions": [], "mask": 0, "inner": list(inner)}
+    return {"leaf": None, "restrictions": [], "inner": list(inner)}
 
 
 def model(coll, curves, inner=None, conditions=(), masks=None, tags=None):
     algs = {name: alg(inner.get(name, ()) if inner else ()) for name in curves}
     for name, mk in (masks or {}).items():
-        algs[name]["mask"] = mk
-    m = Model(coll, SIZES, LAYOUTS, DOMAIN, list(conditions), algs, tags=tags)
+        algs[name]["restrictions"] = [c for k, c in enumerate(conditions) if mk >> k & 1]
+    m = variant(coll, LAYOUTS, DOMAIN, list(conditions), tags=tags, algorithms=algs)
     m.masks = {lay: 0 for lay in LAYOUTS}
     for name, (lat, bw) in curves.items():
         for lay in LAYOUTS:
             p = lay[0] * lay[1]
-            m.set_curve(name, lay, np.log2(lat * (1 + np.log2(p)) + np.array(SIZES, float) / bw))
+            named(m, name).set_curve(lay, np.log2(lat * (1 + np.log2(p)) + np.array(SIZES, float) / bw), SIZES)
     return m
 
 
 def bcast():
     """nb fastest everywhere, measured under OLD_INNER."""
     m = model("bcast", {"binomial": (10.0, 1e3), "nb": (1.0, 1e5)}, {"nb": ["ibcast-intra@comm"]})
-    m.fit_inner["nb"] = m.add_inner_file(OLD_INNER)
+    nb = m.current("nb")                # measured under OLD_INNER
+    del m.models[nb.key()]
+    nb.algo = coll_algo(nb.algo.entry, inner=coll_algo.auto("bcast", OLD_INNER))
+    m.add(nb)
     return m
 
 
@@ -67,7 +73,7 @@ def colltree(argv):
 def test_collection():
     with tempfile.TemporaryDirectory() as tmp:
         f, t, t1, t2 = (os.path.join(tmp, x) for x in ("m.json", "t.json", "t1.json", "t2.json"))
-        ModelFile([bcast(), ibcast()]).save(f)
+        model_file.save(f, [bcast(), ibcast()])
         log = colltree([f, "--out", t])
         out = json.load(open(t))
         assert sorted(out) == ["name=bcast-intra-0", "name=bcast-intra-auto", "name=ibcast-intra-0",
@@ -89,8 +95,8 @@ def test_collection():
 def test_collection_errors():
     with tempfile.TemporaryDirectory() as tmp:
         f, g, t = (os.path.join(tmp, x) for x in ("m.json", "g.json", "t.json"))
-        ModelFile([bcast(), ibcast()]).save(f)
-        ModelFile([ibcast()]).save(g)
+        model_file.save(f, [bcast(), ibcast()])
+        model_file.save(g, [ibcast()])
         for argv, msg in (([f, "--colls", "allreduce", "--out", t], "no unit selected"),
                           ([f, g, "--colls", "bcast,allreduce", "--out", t], "no unit selected"),
                           ([f, g, "--out", t], "a second ibcast unit of host buffers")):
@@ -118,8 +124,8 @@ def test_variants():
         return {"p": 4, "m": 1024, "N": 2, "ppn": 2, "pof2": 1.0, "cond": {"inplace": inplace, "pof2": False}}
     with tempfile.TemporaryDirectory() as tmp:
         f, t = os.path.join(tmp, "m.json"), os.path.join(tmp, "t.json")
-        ModelFile([alltoall(False, {"brucks": (1.0, 1e4), "pairwise": (4.0, 1e4)}),
-                   alltoall(True, {"brucks": (4.0, 1e4), "pairwise": (1.0, 1e4)})]).save(f)
+        model_file.save(f, [alltoall(False, {"brucks": (1.0, 1e4), "pairwise": (4.0, 1e4)}),
+                   alltoall(True, {"brucks": (4.0, 1e4), "pairwise": (1.0, 1e4)})])
         colltree([f, "--out", t])
         out = json.load(open(t))
         assert sorted(out) == ["name=alltoall-intra-0", "name=alltoall-intra-1", "name=alltoall-intra-auto"], out
@@ -130,9 +136,9 @@ def test_variants():
         assert json_choice(trees["alltoall-intra-auto"], point(True), trees, bits) == "MPIR_Alltoall_intra_pairwise"
         # an in-place-only algorithm joins the in-place set; a subset subtree from the other variant is a
         # candidate only where this variant has curves of all its algorithms (no only_a here)
-        ModelFile([alltoall(False, {"brucks": (1.0, 1e4), "pairwise": (4.0, 1e4), "only_a": (0.5, 1e4)}),
+        model_file.save(f, [alltoall(False, {"brucks": (1.0, 1e4), "pairwise": (4.0, 1e4), "only_a": (0.5, 1e4)}),
                    alltoall(True, {"brucks": (4.0, 1e4), "pairwise": (2.0, 1e4), "replace": (1.0, 1e4)},
-                            {"replace": 1})]).save(f)
+                            {"replace": 1})])
         colltree([f, "--out", t, "--min-fallback-algs", "1"])
         trees = {k[len("name="):]: v for k, v in json.load(open(t)).items()}
         assert json_choice(trees["alltoall-intra-auto"], point(True), trees, bits) == \
@@ -140,13 +146,13 @@ def test_variants():
         assert json_choice(trees["alltoall-intra-auto"], point(False), trees, bits) == "MPIR_Alltoall_intra_only_a"
         assert "call=" not in json.dumps(trees["alltoall-intra-1"])
         # the in-place variant not measured yet: reported, its calls use the not-in-place subtree
-        ModelFile([alltoall(False, {"brucks": (1.0, 1e4)})]).save(f)
+        model_file.save(f, [alltoall(False, {"brucks": (1.0, 1e4)})])
         log = colltree([f, "--out", t])
         assert "alltoall-intra: missing (not measured yet): 1 variant inplace=1; its calls use " \
             "alltoall-intra-0" in log, log
         # two units with the same input conditions (here differing in a tag only) collide
-        ModelFile([alltoall(False, {"brucks": (1.0, 1e4)}),
-                   alltoall(False, {"brucks": (1.0, 1e4)}, counts="linear")]).save(f)
+        model_file.save(f, [alltoall(False, {"brucks": (1.0, 1e4)}),
+                   alltoall(False, {"brucks": (1.0, 1e4)}, counts="linear")])
         try:
             colltree([f, "--out", t])
             assert False
@@ -166,8 +172,8 @@ def test_reduction_variants():
                      tags=default_tags("allreduce", inplace=inplace))
     with tempfile.TemporaryDirectory() as tmp:
         f, t = os.path.join(tmp, "m.json"), os.path.join(tmp, "t.json")
-        ModelFile([unit(False, {"ring": (1.0, 1e4), "rsag": (0.5, 1e5)}, {"rsag": 4}),
-                   unit(True, {"ring": (1.0, 1e4), "rsag": (2.0, 1e3)}, {"rsag": 4})]).save(f)
+        model_file.save(f, [unit(False, {"ring": (1.0, 1e4), "rsag": (0.5, 1e5)}, {"rsag": 4}),
+                   unit(True, {"ring": (1.0, 1e4), "rsag": (2.0, 1e3)}, {"rsag": 4})])
         log = colltree([f, "--out", t])
         assert "allreduce-intra: not measured (no recipe): 4 variants builtin_op=0; their calls use " \
             "allreduce-intra-0" in log, log
@@ -194,7 +200,7 @@ def test_size_condition():
         f, t = os.path.join(tmp, "m.json"), os.path.join(tmp, "t.json")
         # linear wins small messages, binomial large ones
         curves = {"linear": (1.0, 1e3), "binomial": (8.0, 1e5)}
-        ModelFile([model("gather", curves), model("gatherv", curves)]).save(f)
+        model_file.save(f, [model("gather", curves), model("gatherv", curves)])
         colltree([f, "--out", t])
         out = json.load(open(t))
         assert "msg_size(" in json.dumps(out["name=gather-intra-0"])
@@ -240,11 +246,11 @@ def test_rooted_inplace_refused():
     """colltree refuses an in-place unit of a rooted collective (a model measured before they lost
     their in-place variant): MPI_IN_PLACE at the root only would make the dispatch differ by rank."""
     import subprocess
-    m = Model("gather", [1, 2], [(2, 1)], {"N": [1, 2], "ppn": [1, 1], "m": [1, 2]}, ["inplace"],
-              tags={"coll": "gather", "variant": {"inplace": 1}, "datatype": "byte", "launch": "host"})
+    m = variant("gather", [(2, 1)], {"N": [1, 2], "ppn": [1, 1], "m": [1, 2]}, ["inplace"],
+                tags={"coll": "gather", "inplace": 1, "datatype": "byte", "launch": "host"})
     with tempfile.TemporaryDirectory() as d:
         path = os.path.join(d, "g.json")
-        ModelFile([m]).save(path)
+        model_file.save(path, [m])
         r = subprocess.run([sys.executable, os.path.join(REPO, "bin", "colltree"), path, "--out",
                             os.path.join(d, "t.json")], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                            universal_newlines=True)

@@ -10,10 +10,12 @@ from types import SimpleNamespace
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, REPO)
+sys.path.insert(0, os.path.join(REPO, "tools"))
 COLLMODEL = os.path.join(REPO, "bin", "collmodel")
 
 from test_restrict import CATALOG  # noqa: E402
-from csel_tuner.model import Model  # noqa: E402
+from v6 import variant_to_v6  # noqa: E402
+from helpers import load  # noqa: E402
 
 ALGS = "binomial,scatter_ring_allgather,tree"
 
@@ -29,7 +31,7 @@ def run(*args, check=True):
 
 
 def unit(path):
-    return Model.load(path).to_dict()
+    return variant_to_v6(load(path))
 
 
 def growth(u):
@@ -37,13 +39,9 @@ def growth(u):
 
 
 def load_collmodel():
-    import importlib.machinery
-    import importlib.util
-    loader = importlib.machinery.SourceFileLoader("collmodel", COLLMODEL)
-    spec = importlib.util.spec_from_loader("collmodel", loader)
-    mod = importlib.util.module_from_spec(spec)
-    loader.exec_module(mod)
-    return mod
+    """csel_tuner.run_unit: what bin/collmodel runs for a unit."""
+    from csel_tuner import run_unit
+    return run_unit
 
 
 def test_point_set():
@@ -159,7 +157,7 @@ def test_guard_on_replay():
         m = os.path.join(d, "m.json")
         run("--algs", "binomial,scatter_ring_allgather,circ_graph", "--budget-node-h", "0.3", "--growth-anchors",
             "--out", m)
-        cls = classes(Model.load(m))
+        cls = classes(load(m))
         assert cls["scatter_ring_allgather"]["lat"][0] == "linear" and cls["binomial"]["lat"][0] == "logarithmic"
         t = os.path.join(d, "t.json")
         r = subprocess.run([sys.executable, os.path.join(REPO, "bin", "colltree"), m, "--out", t, "--max-depth", "4",

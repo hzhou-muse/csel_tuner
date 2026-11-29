@@ -8,7 +8,7 @@ import tempfile
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, REPO)
-from csel_tuner.model import ModelFile  # noqa: E402
+from csel_tuner import model_file  # noqa: E402
 
 
 def have_data():
@@ -27,10 +27,9 @@ def test_v2_then_tree():
         subprocess.run([sys.executable, os.path.join(REPO, "bin", "collmodel"), "--replay", "--out", model,
                         "--algs", ",".join(FIXED[:3]), "--budget-node-h", "0.3"],
                        check=True, stdout=subprocess.DEVNULL)
-        f = ModelFile.load(model)
-        m = f.units[0].to_dict()
-        assert ModelFile.format_of(model) == "collmodel/6" and len(f.units) == 1 and len(m["fit"]["curves"]) == 3 \
-            and m["data"]["measurements"]
+        vs = model_file.load(model)
+        assert model_file.format_of(model) == "collmodel/7" and len(vs) == 1 and len(vs[0].fitted()) == 3 \
+            and vs[0].records()
         subprocess.run([sys.executable, os.path.join(REPO, "bin", "colltree"), model, "--out", tuning],
                        check=True, stdout=subprocess.DEVNULL)
         t = json.load(open(tuning))

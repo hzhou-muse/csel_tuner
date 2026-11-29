@@ -13,7 +13,9 @@ import numpy as np
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, REPO)
 
-from csel_tuner.model import Model  # noqa: E402
+from csel_tuner.coll_algo import coll_algo  # noqa: E402
+from helpers import load, named, save, variant  # noqa: E402
+from v6 import variant_from_v6, variant_to_v6  # noqa: E402
 from csel_tuner.restrict import infer_mask, mem_known  # noqa: E402
 from csel_tuner.tree import json_choice  # noqa: E402
 
@@ -24,7 +26,8 @@ SIZES = [2 ** k for k in range(0, 21, 2)]
 
 
 def alg(mask, leaf=None):
-    return {"leaf": leaf, "restrictions": [], "mask": mask, "inner": []}
+    """An algorithm's info: its restrictions the bits of mask (in BITS)."""
+    return {"leaf": leaf, "restrictions": [b for k, b in enumerate(BITS) if mask >> k & 1], "inner": []}
 
 
 def curve(lay, lat, bw):
@@ -34,13 +37,14 @@ def curve(lay, lat, bw):
 
 
 def model(mem, algs, masks, curves, conditions=BITS):
-    m = Model("bcast", SIZES, LAYOUTS, {"N": [1, 4], "ppn": [1, 8], "m": [SIZES[0], SIZES[-1]]},
-              conditions, algs, mem=mem)
+    m = variant("bcast", LAYOUTS, {"N": [1, 4], "ppn": [1, 8], "m": [SIZES[0], SIZES[-1]]}, conditions,
+                launch=mem, algorithms=algs)
+    m.algs = algs
     m.masks = dict(masks)
     for name, (lat, bw, where) in curves.items():
         for lay in LAYOUTS:
             if where(lay):
-                m.set_curve(name, lay, curve(lay, lat, bw))
+                named(m, name).set_curve(lay, curve(lay, lat, bw), SIZES)
     return m
 
 
@@ -66,7 +70,7 @@ def gpu_model(conditions=BITS, without=()):
     m = device_model(conditions)
     curves = {"binomial": (10.0, 1e3, lambda l: True), "scatter": (30.0, 1e4, lambda l: True),
               "buffer_swap": (40.0, 1e6, lambda l: True), "ipc_read": (0.5, 1e7, lambda l: l[0] == 1)}
-    return model("gpu", m.algorithms, {l: GPU | GPU_COLL for l in LAYOUTS},
+    return model("gpu", m.algs, {l: GPU | GPU_COLL for l in LAYOUTS},
                  {k: v for k, v in curves.items() if k not in without}, conditions)
 
 
@@ -90,6 +94,13 @@ def leaves(obj):
     return out
 
 
+def convert_legacy(argv):
+    from importlib.machinery import SourceFileLoader
+    cv = SourceFileLoader("convert_legacy", os.path.join(REPO, "tools", "convert_legacy.py")).load_module()
+    with redirect_stdout(io.StringIO()):
+        cv.main(argv)
+
+
 def colltree(argv):
     from importlib.machinery import SourceFileLoader
     ct = SourceFileLoader("colltree", os.path.join(REPO, "bin", "colltree")).load_module()
@@ -109,23 +120,15 @@ def test_mem_known():
 def test_model_mem_roundtrip():
     with tempfile.TemporaryDirectory() as tmp:
         path = os.path.join(tmp, "d.json")
-        device_model().save(path)
-        assert Model.load(path).mem == "device"
-        # a collmodel/4 file: its mem field, and host from before the field existed
-        d = dict(Model.load(path).to_dict(), format="collmodel/4", op="bcast", mem="device")
-        del d["tags"]
-        json.dump(d, open(path, "w"))
-        assert Model.load(path).mem == "device"
-        del d["mem"]
-        json.dump(d, open(path, "w"))
-        assert Model.load(path).mem == "host"
+        save(path, device_model())
+        assert load(path).mem == "device"
 
 
 def test_merge():
     with tempfile.TemporaryDirectory() as tmp:
         h, g, t = (os.path.join(tmp, x) for x in ("h.json", "g.json", "t.json"))
-        host_model().save(h)
-        gpu_model().save(g)
+        save(h, host_model())
+        save(g, gpu_model())
         colltree([h, g, "--out", t, "--node-aware"])
         out = json.load(open(t))
         assert sorted(out) == ["name=bcast-intra-0", "name=bcast-intra-auto", "name=bcast-intra-gpu-0",
@@ -173,15 +176,15 @@ def test_no_swap():
     """With no point where the swap wins, or without its curve, main stays as it is."""
     with tempfile.TemporaryDirectory() as tmp:
         h, g, t = (os.path.join(tmp, x) for x in ("h.json", "g.json", "t.json"))
-        host_model().save(h)
-        gpu_model(without=("buffer_swap",)).save(g)
+        save(h, host_model())
+        save(g, gpu_model(without=("buffer_swap",)))
         colltree([h, g, "--out", t, "--node-aware"])
         out = json.load(open(t))
         assert "name=main" not in out and local_keys(out) == []
-        slow = model("gpu", gpu_model().algorithms, {l: GPU | GPU_COLL for l in LAYOUTS}, {
+        slow = model("gpu", gpu_model().algs, {l: GPU | GPU_COLL for l in LAYOUTS}, {
             "binomial": (10.0, 1e3, lambda l: True), "scatter": (30.0, 1e4, lambda l: True),
             "buffer_swap": (1e6, 1e3, lambda l: True), "ipc_read": (0.5, 1e7, lambda l: l[0] == 1)})
-        slow.save(g)
+        save(g, slow)
         text = colltree([h, g, "--out", t, "--node-aware"])
         assert "name=main" not in json.load(open(t)), text
         assert "swap at 0 of" in text, text
@@ -191,8 +194,8 @@ def test_swap_needs_curves():
     """A point whose host algorithm the gpu model lacks is reported."""
     with tempfile.TemporaryDirectory() as tmp:
         h, g, t = (os.path.join(tmp, x) for x in ("h.json", "g.json", "t.json"))
-        host_model().save(h)
-        gpu_model(without=("scatter",)).save(g)
+        save(h, host_model())
+        save(g, gpu_model(without=("scatter",)))
         text = colltree([h, g, "--out", t, "--node-aware"])
         assert "scatter has no curve on device buffers" in text, text
 
@@ -202,21 +205,24 @@ def test_stale_either_tree():
     tree alone is reported for it."""
     with tempfile.TemporaryDirectory() as tmp:
         h, g, t = (os.path.join(tmp, x) for x in ("h.json", "g.json", "t.json"))
-        host_model().save(h)
+        save(h, host_model())
         base = gpu_model()
-        algs = dict(base.algorithms, smp=dict(alg(HIER), inner=["bcast-intra@node_comm"]))
+        algs = dict(base.algs, smp=dict(alg(HIER), inner=["bcast-intra@node_comm"]))
         masks = {l: GPU | GPU_COLL | (HIER if l[0] > 1 and l[1] > 1 else 0) for l in LAYOUTS}
         m = model("gpu", algs, masks, {
             "binomial": (10.0, 1e3, lambda l: True), "scatter": (30.0, 1e4, lambda l: True),
             "buffer_swap": (40.0, 1e6, lambda l: True), "ipc_read": (0.5, 1e7, lambda l: l[0] == 1),
             "smp": (0.1, 1e8, lambda l: l[0] > 1 and l[1] > 1)})
-        m.save(g)
+        save(g, m)
         colltree([h, g, "--out", t, "--node-aware"])
         old = json.load(open(t))
         # the gpu trees are the same; the host subtree was another algorithm
         old["name=bcast-intra-0"] = {"algorithm=MPIR_Bcast_intra_scatter": {}}
-        m.fit_inner["smp"] = m.add_inner_file(json.dumps(old))
-        m.save(g)
+        smp = m.current("smp")              # measured under that tree
+        del m.models[smp.key()]
+        smp.algo = coll_algo(smp.algo.entry, inner=coll_algo.auto("bcast", json.dumps(old)))
+        m.add(smp)
+        save(g, m)
         text = colltree([h, g, "--out", t, "--node-aware"])
         assert "stale: bcast smp's inner bcast-intra@node_comm" in text, text
 
@@ -225,13 +231,13 @@ def test_no_gpu_coll_collective():
     """MPICH refuses gpu_coll under gatherv, scatterv and alltoallv: no key and no gpu subtrees."""
     with tempfile.TemporaryDirectory() as tmp:
         h, g, t = (os.path.join(tmp, x) for x in ("h.json", "g.json", "t.json"))
-        fast = model("gpu", gpu_model().algorithms, {l: GPU | GPU_COLL for l in LAYOUTS}, {
+        fast = model("gpu", gpu_model().algs, {l: GPU | GPU_COLL for l in LAYOUTS}, {
             "binomial": (10.0, 1e3, lambda l: True), "scatter": (30.0, 1e4, lambda l: True),
             "buffer_swap": (0.1, 1e8, lambda l: True)})
         for path, m in ((h, host_model()), (g, fast)):
-            d = m.to_dict()
+            d = variant_to_v6(m)
             d["tags"] = dict(d["tags"], coll="gatherv")
-            json.dump({"format": "collmodel/5", "units": [d]}, open(path, "w"))
+            save(path, variant_from_v6(d))
         text = colltree([h, g, "--out", t, "--node-aware"])
         assert "gatherv: no gpu_coll in MPICH" in text, text
         out = json.load(open(t))
@@ -245,12 +251,12 @@ def test_only_unique_trees():
     restricted subtree where it chooses like its fallback."""
     with tempfile.TemporaryDirectory() as tmp:
         h, g, t = (os.path.join(tmp, x) for x in ("h.json", "g.json", "t.json"))
-        host_model().save(h)
+        save(h, host_model())
         same = model("gpu", {"binomial": alg(0), "scatter": alg(0), "buffer_swap": alg(GPU, "MPIR_Coll_buffer_swap")},
                      {l: GPU | GPU_COLL for l in LAYOUTS},
                      {"binomial": (1.0, 1e3, lambda l: True), "scatter": (3.0, 1e4, lambda l: True),
                       "buffer_swap": (1e6, 1e2, lambda l: True)})
-        same.save(g)
+        save(g, same)
         text = colltree([h, g, "--out", t, "--node-aware"])
         assert "gpu_coll selects the same as without it" in text, text
         out = json.load(open(t))
@@ -261,7 +267,7 @@ def test_only_unique_trees():
                      {l: HIER if l[0] > 1 and l[1] > 1 else 0 for l in LAYOUTS},
                      {"binomial": (1.0, 1e3, lambda l: True), "scatter": (3.0, 1e4, lambda l: True),
                       "smp": (1e6, 1e2, lambda l: l[0] > 1 and l[1] > 1)})
-        slow.save(h)
+        save(h, slow)
         text = colltree([h, "--out", t, "--node-aware"])
         out = json.load(open(t))
         assert "name=bcast-intra-1" not in out and "not written" in text, (sorted(out), text)
@@ -269,16 +275,19 @@ def test_only_unique_trees():
 
 
 def test_old_names():
-    """A model recorded when the condition was named gpu still loads, as gpu_local."""
+    """A model recorded when the condition was named gpu still loads, as gpu_local (a JSON model of
+that time, converted)."""
     with tempfile.TemporaryDirectory() as tmp:
         h, g, t = (os.path.join(tmp, x) for x in ("h.json", "g.json", "t.json"))
-        host_model().save(h)
-        d = {"format": "collmodel/5", "units": [gpu_model().to_dict()]}      # a JSON model of that time
+        save(h, host_model())
+        d = {"format": "collmodel/5", "units": [variant_to_v6(gpu_model())]}      # a JSON model of that time
         for u in d["units"]:
             u["conditions"] = ["hierarchical", "gpu", "gpu_coll"]
             u["algorithms"]["buffer_swap"]["restrictions"] = ["gpu"]
-        json.dump(d, open(g, "w"))
-        assert Model.load(g).conditions == BITS
+        old = os.path.join(tmp, "old.json")
+        json.dump(d, open(old, "w"))
+        convert_legacy([old, "--out", g])
+        assert load(g).conditions == BITS
         colltree([h, g, "--out", t, "--node-aware"])
         assert "name=bcast-intra-main" in json.load(open(t))
 
@@ -286,11 +295,11 @@ def test_old_names():
 def test_merge_errors():
     with tempfile.TemporaryDirectory() as tmp:
         h, g, d, d2, d3, t = (os.path.join(tmp, x) for x in ("h.json", "g.json", "d.json", "d2.json", "d3.json", "t.json"))
-        host_model().save(h)
-        gpu_model().save(g)
-        device_model().save(d)
-        gpu_model(["hierarchical", "other", "gpu_coll"]).save(d2)
-        gpu_model(["hierarchical", "gpu_local", "other"]).save(d3)
+        save(h, host_model())
+        save(g, gpu_model())
+        save(d, device_model())
+        save(d2, gpu_model(["hierarchical", "other", "gpu_coll"]))
+        save(d3, gpu_model(["hierarchical", "gpu_local", "other"]))
         for argv, msg in [([g, "--out", t], "no unit of host buffers"),
                           ([h, h, "--out", t], "a second bcast unit of host buffers"),
                           ([h, d2, "--out", t], "has no gpu_local restriction"),

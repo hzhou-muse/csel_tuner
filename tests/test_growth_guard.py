@@ -13,7 +13,7 @@ sys.path.insert(0, REPO)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from test_growth_anchors import load_collmodel  # noqa: E402
-from csel_tuner.model import Model  # noqa: E402
+from helpers import named, variant  # noqa: E402
 from csel_tuner.server import Server, ServerError, Timeout  # noqa: E402
 
 SIZES = [1024, 4096, 16384, 21845]
@@ -30,10 +30,10 @@ def call_us(alg, n, m):
 
 def make(cm, timeout=600, max_s=None, runs=()):
     lays = [(n, 96) for n in (1, 2, 4, 8, 16, 32)]
-    model = Model("alltoall", SIZES, lays, {}, algorithms={"ring": dict(ALG), "lin": dict(ALG)})
+    model = variant("alltoall", lays, {}, algorithms={"ring": dict(ALG), "lin": dict(ALG)})
     model.runs = list(runs)
     a = SimpleNamespace(growth_n=None, growth_ppn="96", growth_sizes="1k,4k,16k,4M", growth_max_s=max_s,
-                        timeout=timeout, batches=5, catalog=None, over_limit=None)
+                        timeout=timeout, batches=5, catalog=None, over_limit=None, grid=SIZES)
     asked = []
 
     def measure(n, ppn, alg, ms, tag=None, timeout_ok=False):
@@ -42,7 +42,7 @@ def make(cm, timeout=600, max_s=None, runs=()):
         t = call_us(alg, n, ms[0])
         if (cm.GROWTH_CALLS + a.batches) * t * 1e-6 > timeout:      # the server would not answer in time
             return [(None, timeout * 1e6)]
-        model.add_measurement(0, alg, n, ppn, ms[0], [t] * 5, 8 * t)
+        named(model, alg).data.add_meas(0, n, ppn, ms[0], [t] * 5, 8 * t)
         return [(t, 8 * t)]
     rec = cm.growth_anchors(a, model, measure, None, lambda: None, lambda: None, lambda: 0.0, allocation=lays)
     return rec, asked, model
@@ -81,14 +81,14 @@ def test_timeout_is_a_result():
 
 def test_guard_dominance_and_sources():
     cm = load_collmodel()
-    m = Model("alltoall", SIZES, [(n, q) for n in (1, 2, 4) for q in (8, 96)], {}, algorithms={"x": dict(ALG)})
-    gd = cm.GrowthGuard(m, 300, 600, 5)
+    m = variant("alltoall", [(n, q) for n in (1, 2, 4) for q in (8, 96)], {}, algorithms={"x": dict(ALG)})
+    gd = cm.GrowthGuard(m, 300, 600, 5, SIZES)
     gd.block("x", 2, 96, 4096)
     assert gd.check("x", 4, 96, 16384)["why"] == "beyond 2x96 m=4096"
     assert gd.check("x", 4, 8, 16384) is None          # fewer ranks per node: not dominated
     assert gd.check("x", 4, 96, 1024) is None          # smaller size
     assert gd.predict_us("x", 4, 8, 1024) == (None, None)       # no records, no curves
-    m.add_measurement(0, "x", 2, 8, 1024, [100.0], 800.0)
+    named(m, "x").data.add_meas(0, 2, 8, 1024, [100.0], 800.0)
     t, src = gd.predict_us("x", 4, 8, 1024)
     assert t == 200.0 and src.startswith("growth from N=2 (exponent 1.00")     # one point: linear in N
     assert gd.predict_us("x", 2, 8, 1024) == (100.0, "measurement")

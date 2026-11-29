@@ -8,7 +8,7 @@ import tempfile
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, REPO)
 
-from csel_tuner.algos import Catalog  # noqa: E402
+from csel_tuner.coll_algo import catalog  # noqa: E402
 from csel_tuner.stages import Stages  # noqa: E402
 
 CATALOG = """
@@ -43,12 +43,12 @@ ibcast-intra:
 """
 
 
-def catalog(text=CATALOG):
+def load_catalog(text=CATALOG):
     with tempfile.TemporaryDirectory() as tmp:
         path = os.path.join(tmp, "coll_algorithms.txt")
         with open(path, "w") as f:
             f.write(text)
-        return Catalog.load(path)
+        return catalog.load(path)
 
 
 def stages(st, coll, launch):
@@ -56,7 +56,7 @@ def stages(st, coll, launch):
 
 
 def test_stages():
-    st = Stages(catalog())
+    st = Stages(load_catalog())
     # nb waits for ibcast's tree, smp for bcast's tree with nb (its inner calls can't run smp)
     assert stages(st, "bcast", "host") == {"binomial": 1, "smp": 3, "nb": 2}
     assert st.tree_stage("bcast", "host") == 3
@@ -64,23 +64,23 @@ def test_stages():
     assert stages(st, "bcast", "gpu") == {"binomial": 1, "smp": 5, "nb": 2, "buffer_swap": 4}
     assert stages(st, "ibcast", "host") == {"sched_binomial": 1, "tsp_tree": 1}
     # an excluded algorithm leaves the chain: without nb, smp needs only the plain tree
-    assert stages(Stages(catalog(), ["nb"]), "bcast", "host") == {"binomial": 1, "smp": 2}
+    assert stages(Stages(load_catalog(), ["nb"]), "bcast", "host") == {"binomial": 1, "smp": 2}
 
 
 def test_inner_needs_both_trees():
     """An algorithm decides in its code whether an inner call keeps gpu_coll, so on a device launch
     an inner call on a sub-communicator needs the host tree too, even without buffer_swap's wait."""
-    deps = {x.name: d for _, x, d in Stages(catalog()).unit_stages("bcast", "gpu")}
+    deps = {x.name: d for _, x, d in Stages(load_catalog()).unit_stages("bcast", "gpu")}
     assert deps["smp"] == [("bcast", "gpu"), ("bcast", "host")]
     assert deps["buffer_swap"] == [("bcast", "host")]
-    st = Stages(catalog())
+    st = Stages(load_catalog())
     assert stages(st, "bcast", "gpu") == {"binomial": 1, "smp": 5, "nb": 2, "buffer_swap": 4}
     # without buffer_swap, the gpu tree alone is complete at 2, but the host tree only at 3
-    assert stages(Stages(catalog(), ["buffer_swap"]), "bcast", "gpu")["smp"] == 4
+    assert stages(Stages(load_catalog(), ["buffer_swap"]), "bcast", "gpu")["smp"] == 4
 
 
 def test_catalog_details():
-    cat = catalog()
+    cat = load_catalog()
     # disabled: MPICH refuses it forced and in a tuning file
     assert [x.name for x in cat.algorithms("ibcast")] == ["sched_binomial", "tsp_tree"]
     # the leaf names of MPICH's maint/gen_coll.py
@@ -94,13 +94,13 @@ def test_catalog_details():
     assert tsp.params(cv) == ({"tree_type": "kary", "k": 4, "chunk_size": 0}, [])
     assert tsp.params({}) == ({}, ["MPIR_CVAR_IBCAST_TREE_TYPE", "MPIR_CVAR_IBCAST_TREE_KVAL",
                                    "MPIR_CVAR_IBCAST_TREE_PIPELINE_CHUNK_SIZE"])
-    from csel_tuner.algos import Alg
-    x = Alg("ialltoallv", "tsp_scattered", {"extra_params": "batch_size, use_ring=0, bblock",
-                                             "cvar_params": "SCATTERED_BATCH_SIZE, -, THROTTLE"})
+    from csel_tuner.coll_algo import catalog_entry
+    x = catalog_entry("ialltoallv", "tsp_scattered", {"extra_params": "batch_size, use_ring=0, bblock",
+                                       "cvar_params": "SCATTERED_BATCH_SIZE, -, THROTTLE"})
     assert x.params({"MPIR_CVAR_IALLTOALLV_SCATTERED_BATCH_SIZE": 4, "MPIR_CVAR_ALLTOALL_THROTTLE": 32}) == \
         ({"batch_size": 4, "bblock": 32}, [])
     assert cat.has_inner()
-    assert not catalog(CATALOG.replace("        inner: bcast-intra@node_comm, bcast-intra@node_roots_comm\n",
+    assert not load_catalog(CATALOG.replace("        inner: bcast-intra@node_comm, bcast-intra@node_roots_comm\n",
                                        "")).has_inner()
 
 

@@ -18,7 +18,7 @@ COLLTREE = os.path.join(REPO, "bin", "colltree")
 ALGS = "binomial,scatter_ring_allgather,tree,circ_graph"
 ALIAS = ["--replay-alias", "release_gather=auto@single", "--replay-alias", "smp=scatter_ring_allgather@hier"]
 
-from csel_tuner.model import Model  # noqa: E402
+from helpers import curves, load, measurements, variant  # noqa: E402
 from test_extend import have_data, true_regret  # noqa: E402
 from test_growth_anchors import load_collmodel  # noqa: E402
 from test_restrict import CATALOG  # noqa: E402
@@ -40,7 +40,7 @@ def lays_of(ns, m):
 
 
 def fitted(m):
-    return [r for r in m.measurements if not r.get("anchor") and not r.get("growth")]
+    return [r for r in measurements(m) if not r.get("anchor") and not r.get("growth")]
 
 
 def test_grow_keeps_small_layouts_and_regret():
@@ -52,28 +52,28 @@ def test_grow_keeps_small_layouts_and_regret():
     with tempfile.TemporaryDirectory() as d:
         m8, m16, m32, once = (os.path.join(d, x + ".json") for x in ("m8", "m16", "m32", "once"))
         run("--algs", ALGS, "--replay-nodes", "8", "--out", m8)
-        a = Model.load(m8)
+        a = load(m8)
         assert max(n for n, _ in a.layouts) == 8 and a.domain["N"][1] == 8
         r = run("--model", m8, "--layouts", lays_of([12, 16], a), "--replay-nodes", "16", "--out", m16)
-        b = Model.load(m16)
+        b = load(m16)
         assert max(n for n, _ in b.layouts) == 16 and b.domain["N"][1] == 16
         assert b.runs[-1]["anchors"]["points"] > 0 and "--layouts" not in r.stderr
         old = {(x["alg"], x["N"], x["ppn"], x["m"]) for x in fitted(a)}
         new = [x for x in fitted(b) if (x["alg"], x["N"], x["ppn"], x["m"]) not in old]
         assert new and all(x["N"] in (12, 16) for x in new)
         assert len(fitted(b)) - len(fitted(a)) == len(new)
-        for alg in a.curves:
-            for lay in a.curves[alg]:
-                assert np.array_equal(a.curves[alg][lay], b.curves[alg][lay])
+        for alg in curves(a):
+            for lay in curves(a)[alg]:
+                assert np.array_equal(curves(a)[alg][lay], curves(b)[alg][lay])
         run("--model", m16, "--layouts", lays_of([24, 32], a), "--replay-nodes", "32", "--out", m32)
-        c = Model.load(m32)
+        c = load(m32)
         assert max(n for n, _ in c.measured_layouts()) == 32
         run("--algs", ALGS, "--out", once)
         grown, straight = true_regret(m32), true_regret(once)
         cost = lambda m: sum(x.get("node_h") or 0 for x in m.runs)
         assert [x["mode"] for x in c.runs] == ["create", "add", "add"]
         print(f"grown 8/16/32: regret {grown:.4f}, {cost(c):.2f} node-h; "
-              f"straight 32: regret {straight:.4f}, {cost(Model.load(once)):.2f} node-h")
+              f"straight 32: regret {straight:.4f}, {cost(load(once)):.2f} node-h")
         assert grown < straight * 1.05
 
 
@@ -95,7 +95,7 @@ def test_allocation_checks():
         cut = os.path.join(d, "cut.json")
         run("--model", m8, "--layouts", "12x8,16x8,16x16", "--replay-nodes", "16", "--budget-node-h", "0",
             "--out", cut)
-        assert Model.load(cut).layouts == Model.load(m8).layouts
+        assert load(cut).layouts == load(m8).layouts
 
 
 def test_stages_at_new_layouts():
@@ -114,31 +114,31 @@ def test_stages_at_new_layouts():
         tree(p("s1.json"), "--out", p("t1.json"))
         run("--model", p("s1.json"), "--algs", "smp", *common, "--inner-selection", p("t1.json"),
             "--replay-nodes", "8", "--out", p("s2.json"))
-        a = Model.load(p("s2.json"))
+        a = load(p("s2.json"))
         lay = (16, 8)
         # stage 1 at the new layout: no compositional algorithm
         run("--model", p("s2.json"), *common, "--layouts", "16x8", "--max-stage", "1", "--inner-selection", p("t1.json"),
             "--replay-nodes", "16", "--out", p("b1.json"))
-        b = Model.load(p("b1.json"))
-        assert lay in b.curves["binomial"] and lay not in b.curves["smp"]
+        b = load(p("b1.json"))
+        assert lay in curves(b)["binomial"] and lay not in curves(b)["smp"]
         # the compositional one, under a later tree: only there; its earlier curves stay, under their inner
         tree(p("b1.json"), "--out", p("t2.json"))
         r = run("--model", p("b1.json"), "--algs", "smp", *common, "--layouts", "16x8",
                 "--inner-selection", p("t2.json"), "--replay-nodes", "16", "--out", p("b2.json"))
         assert "its curves are replaced" not in r.stderr
-        c = Model.load(p("b2.json"))
-        assert lay in c.curves["smp"]
-        early = next(iter(a.curves["smp"]))
-        assert np.array_equal(a.curves["smp"][early], c.curves["smp"][early])
-        assert c.inner_at("smp", early) == a.fit_inner["smp"]
-        assert c.inner_at("smp", lay) != a.fit_inner["smp"]
-        assert c.inner_files[c.inner_at("smp", lay)] == open(p("t2.json")).read()
+        c = load(p("b2.json"))
+        assert lay in curves(c)["smp"]
+        early = next(iter(curves(a)["smp"]))
+        assert np.array_equal(curves(a)["smp"][early], curves(c)["smp"][early])
+        assert c.owner("smp", early).key() == a.current("smp").key()
+        assert c.owner("smp", lay).key() != a.current("smp").key()
+        assert c.owner("smp", lay).algo.inner.tree == open(p("t2.json")).read()
         # colltree reads the model, the stale check per inner selection included
         tree(p("b2.json"), "--out", p("t3.json"))
         assert "name=bcast-intra-0" in json.load(open(p("t3.json")))
         # without an inner selection the compositional one is left out, and says so
         r = run("--model", p("b2.json"), *common, "--layouts", "12x8", "--replay-nodes", "16", "--out", p("b3.json"))
-        assert (12, 8) in Model.load(p("b3.json")).curves["binomial"] and (12, 8) not in Model.load(p("b3.json")).curves["smp"]
+        assert (12, 8) in curves(load(p("b3.json")))["binomial"] and (12, 8) not in curves(load(p("b3.json")))["smp"]
         assert "smp: compositional, not measured at --layouts without --inner-selection" in r.stderr
 
 
@@ -155,20 +155,20 @@ def test_growth_beyond_the_model():
         common = ["--catalog", cat, *ALIAS]
         m8, g, g2 = (os.path.join(d, x + ".json") for x in ("m8", "g", "g2"))
         run("--algs", "all", *common, "--replay-nodes", "8", "--budget-node-h", "0.3", "--growth-anchors", "--out", m8)
-        a = Model.load(m8)
+        a = load(m8)
         run("--model", m8, *common, "--growth-anchors", "--growth-n", "32", "--growth-sizes", "1k,4k,16k",
             "--replay-nodes", "32", "--out", g)
-        b = Model.load(g)
+        b = load(g)
         assert b.layouts == a.layouts and b.measured_layouts() == a.measured_layouts()
-        for alg in a.curves:
-            for lay in a.curves[alg]:
-                assert np.array_equal(a.curves[alg][lay], b.curves[alg][lay])
-        far = {(x["alg"], x["N"]) for x in b.measurements if x.get("growth") and x["N"] == 32}
+        for alg in curves(a):
+            for lay in curves(a)[alg]:
+                assert np.array_equal(curves(a)[alg][lay], curves(b)[alg][lay])
+        far = {(x["alg"], x["N"]) for x in measurements(b) if x.get("growth") and x["N"] == 32}
         assert ("binomial", 32) in far and ("release_gather", 32) not in far     # single-node only: its precheck fails
-        assert any(p["N"] == 32 and p["alg"] == "binomial" for p in b.prechecks)
+        assert any(p["N"] == 32 for p in b.current("binomial").data.pre)
         run("--model", g, *common, "--growth-anchors", "--growth-n", "32", "--growth-sizes", "1k,4k,16k",
             "--replay-nodes", "32", "--out", g2)
-        assert Model.load(g2).runs[-1]["growth_anchors"]["measured"] == 0
+        assert load(g2).runs[-1]["growth_anchors"]["measured"] == 0
         # the guard's classes see them
         tree(g, "--out", os.path.join(d, "t.json"), "--guard-above", "auto")
 
@@ -181,8 +181,9 @@ def test_over_limit_points_left_out():
         growth_n, growth_ppn, growth_sizes, catalog, replay = "2,4", "1", "1k,4k", None, False
         growth_max_s, timeout, batches = None, 300, 5
         over_limit = staticmethod(lambda p, m: m * p > 8192)
-    m = Model("allgather", [1024, 4096], [(1, 2), (2, 1), (4, 1)], {"N": [1, 4], "ppn": [1, 1], "m": [1024, 4096]})
-    m.algorithms = {"x": {"leaf": None, "restrictions": [], "mask": 0, "inner": []}}
+    m = variant("allgather", [(1, 2), (2, 1), (4, 1)], {"N": [1, 4], "ppn": [1, 1], "m": [1024, 4096]},
+                algorithms={"x": {}})
+    A.grid = [1024, 4096]
     sent = []
 
     def measure(n, q, alg, ms, tag=None, timeout_ok=False):

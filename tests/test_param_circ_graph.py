@@ -9,17 +9,17 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, REPO)
 from csel_tuner import param_circ_graph as cg  # noqa: E402
 from csel_tuner.param_circ_graph import Cells, chunk_row, fit_chunk, fit_qlen  # noqa: E402
-from csel_tuner.params import K, M, ParamMap, parse_size, pow2  # noqa: E402
+from csel_tuner.algo_params import K, M, param_map, parse_size, pow2  # noqa: E402
 
 
 def test_rule():
-    b = ParamMap.default("bcast", "circ_graph")
+    b = param_map.default("bcast", "circ_graph")
     assert b.theta(2, 4 * M) == {"chunk_size": 0, "q_len": 8}                 # p = 2: one block
     assert b.theta(64, 16 * K)["chunk_size"] == 16 * K                         # max(F, m/8)
     assert b.theta(64, 1 * M)["chunk_size"] == 128 * K                         # sqrt(16K * 1M)
     assert b.theta(64, 256 * K)["chunk_size"] == 64 * K                        # floor Fb
     assert b.theta(64, 64 * M) == {"chunk_size": 512 * K, "q_len": 16}         # cap C; q_len above Mq
-    r = ParamMap.default("allreduce", "circ_graph")
+    r = param_map.default("allreduce", "circ_graph")
     assert r.theta(2, 4 * M)["chunk_size"] == 256 * K                          # no one-block rule
     assert pow2(2 ** 10.5) == 2 ** 11 and pow2(2 ** 10.49) == 2 ** 10 and pow2(0.3) == 1
     assert parse_size("64K") == 65536 and parse_size("16M") == 16 * M and parse_size("8") == 8
@@ -39,13 +39,13 @@ PINNED_BCAST = {        # defaults; bcast-like (one block at p <= 2)
 PINNED_ALLREDUCE = [(8192, 4)] * 3 + [(16384, 4)] * 2 + [(32768, 4)] * 2 + \
     [(65536, 4), (131072, 4), (262144, 32), (262144, 32)]       # every p
 PINNED_CONSTS = dict(F=8 * K, A=4 * K, Fb=32 * K, C=256 * K, D=4, M0=128 * K, Q=4, Qb=32, Mq=4 * M)
-PINNED_HASH = {"bcast": "aaf898766df59e10", "allreduce": "18578fa1ef339f32"}
+PINNED_HASH = {"bcast": "739a9fd0a51eab4e", "allreduce": "d1cc0c35abd5e527"}
 
 
 def test_rule_pinned():
     assert cg.VERSION == PINNED_VERSION, "a new rule version: update the pinned table"
-    b = ParamMap.default("bcast", "circ_graph")
-    r = ParamMap.default("allreduce", "circ_graph", **PINNED_CONSTS)
+    b = param_map.default("bcast", "circ_graph")
+    r = param_map.default("allreduce", "circ_graph", **PINNED_CONSTS)
     for p in (2, 3, 8, 96, 3072):
         got = [tuple(b.theta(p, m).values()) for m in PINNED_SIZES]
         assert got == PINNED_BCAST[min(p, 3)], (p, got)
@@ -72,7 +72,7 @@ def synth_cells(pm):
 
 
 def test_fit():
-    truth = ParamMap.default("bcast", "circ_graph", F=8 * K, A=4 * K, Fb=32 * K, C=256 * K)
+    truth = param_map.default("bcast", "circ_graph", F=8 * K, A=4 * K, Fb=32 * K, C=256 * K)
     cells = synth_cells(truth)
     consts, rep = fit_chunk(cells, "bcast")
     assert rep["regret"]["max"] == 1.0, rep
@@ -84,7 +84,7 @@ def test_fit():
     t = Cells([{"N": 2, "ppn": 4, "m": 64 * K, "t": {16 * K: 2.0, 32 * K: 1.0, 64 * K: 4.0}}])
     assert t.regret([0])[0] == 4.0 and t.regret([1 << 30])[0] == 4.0 and t.regret([8 * K])[0] == 2.0
     # q_len: the best large-message value, unless it gains less than tol over Q
-    c = ParamMap.default("bcast", "circ_graph").consts
+    c = param_map.default("bcast", "circ_graph").consts
     qb, _ = fit_qlen([{"N": 2, "ppn": 4, "m": 16 * M, "t": {4: 1.2, 8: 1.1, 16: 1.0}}], c)
     assert qb == 16
     qb, _ = fit_qlen([{"N": 2, "ppn": 4, "m": 16 * M, "t": {4: 1.2, 8: 1.01, 16: 1.0}}], c)

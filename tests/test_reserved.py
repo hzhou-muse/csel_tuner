@@ -16,9 +16,9 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, REPO)
 sys.path.insert(0, os.path.join(REPO, "tests"))
 
-from csel_tuner.model import Model  # noqa: E402
+from helpers import named, save, variant  # noqa: E402
 from csel_tuner.tree import file_choice, json_choice, set_masks  # noqa: E402
-from test_gpu import BITS as GPU_BITS, LAYOUTS, SIZES, alg, curve, gpu_model, host_model  # noqa: E402
+from test_gpu import BITS as GPU_BITS, LAYOUTS, SIZES, curve, gpu_model, host_model  # noqa: E402
 
 
 def run(paths, *argv):
@@ -75,8 +75,8 @@ def test_gpu_reserved():
     """Host and gpu models: bcast-intra-0, the -gpu variant and the local set (gpu_local, bit 1)."""
     with tempfile.TemporaryDirectory() as tmp:
         h, g = os.path.join(tmp, "h.json"), os.path.join(tmp, "g.json")
-        host_model().save(h)
-        gpu_model().save(g)
+        save(h, host_model())
+        save(g, gpu_model())
         new = run([h, g], "--node-aware")
         old = run([h, g], "--node-aware", "--format", "legacy")
     assert sorted(new) == ["bcast-intra-0", "bcast-intra-0-gpu", "bcast-intra-2", "bcast-intra-4"], sorted(new)
@@ -101,14 +101,15 @@ def restricted_model():
     """bcast with two restrictions that never hold together: smp (hierarchical) on several nodes
     with several ranks each, rg (release_gather) on one node. Sets 0, 1 and 2 tie at 3."""
     bits = ["hierarchical", "release_gather"]
-    m = Model("bcast", SIZES, LAYOUTS, {"N": [1, 4], "ppn": [1, 8], "m": [SIZES[0], SIZES[-1]]}, bits,
-              {"binomial": alg(0), "scatter": alg(0), "smp": alg(1), "rg": alg(2)}, mem="host")
+    m = variant("bcast", LAYOUTS, {"N": [1, 4], "ppn": [1, 8], "m": [SIZES[0], SIZES[-1]]}, bits,
+                algorithms={"binomial": {}, "scatter": {}, "smp": {"restrictions": ["hierarchical"]},
+                            "rg": {"restrictions": ["release_gather"]}})
     m.masks = {lay: (1 if lay[0] > 1 and lay[1] > 1 else 2 if lay[0] == 1 else 0) for lay in LAYOUTS}
     for name, (lat, bw, mask) in {"binomial": (1.0, 1e3, 0), "scatter": (3.0, 1e4, 0),
                                   "smp": (0.5, 2e3, 1), "rg": (0.2, 5e2, 2)}.items():
         for lay in LAYOUTS:
             if mask & ~m.masks[lay] == 0:
-                m.set_curve(name, lay, curve(lay, lat, bw))
+                named(m, name).set_curve(lay, curve(lay, lat, bw), SIZES)
     return m, bits
 
 
@@ -116,7 +117,7 @@ def test_tie_alias():
     m, bits = restricted_model()
     with tempfile.TemporaryDirectory() as tmp:
         path = os.path.join(tmp, "m.json")
-        m.save(path)
+        save(path, m)
         new = run([path], "--node-aware", "--min-fallback-algs", "1")
         old = run([path], "--node-aware", "--min-fallback-algs", "1", "--format", "legacy")
     assert {"bcast-intra-0", "bcast-intra-1", "bcast-intra-2", "bcast-intra-3"} <= set(new), sorted(new)
