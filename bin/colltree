@@ -10,8 +10,8 @@ output file, each built as below from its unit of host buffers and,
 optionally, one of device buffers.
 
 Then run with MPIR_CVAR_COLL_SELECTION_JSON_FILE=bcast_tuning.json (and the
-collective's algorithm CVAR left at auto). Older model files convert with
-bin/collmodel --import.
+collective's algorithm CVAR left at auto). Older model files (JSON)
+convert once with tools/convert_legacy.py.
 
 Each algorithm's model is fitted across layouts from all its curves; a
 tree is fitted on the predictions at every point of its layouts x the size
