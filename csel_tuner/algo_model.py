@@ -70,6 +70,14 @@ class select_model(algo_model):
     def has_fit(self):
         return self.fit is not None and bool(self.fit.curves)
 
+    def set_curve(self, lay, curve, sizes):
+        """A curve at lay on the grid sizes, into the fit (made on the first curve)."""
+        if self.fit is None:
+            self.fit = algo_fit(sizes)
+        elif list(sizes) != self.fit.sizes:
+            raise ValueError("%s: a curve on another size grid" % self.key())
+        self.fit.set_curve(lay, curve)
+
     def left_out(self):
         """Whether it fails without a restriction: none declared, and its latest precheck failed at
         some layout."""

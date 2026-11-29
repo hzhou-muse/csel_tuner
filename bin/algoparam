@@ -46,10 +46,11 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
 sys.path.insert(0, REPO)
 
-from csel_tuner.coll_algo import catalog  # noqa: E402
+from csel_tuner.algo_params import is_map_unit, map_tags, param_map, parse_size, rule, size_str  # noqa: E402
+from csel_tuner.coll_algo import catalog, catalog_entry, coll_algo  # noqa: E402
 from csel_tuner.kinds import is_device  # noqa: E402
-from csel_tuner.model import Model, ModelFile, tag_str  # noqa: E402
-from csel_tuner.algo_params import param_map, is_map_unit, map_tags, parse_size, rule, size_str  # noqa: E402
+from csel_tuner.model import ModelFile  # noqa: E402
+from csel_tuner.variant import select_variant, tag_str  # noqa: E402
 
 VERSION = "algoparam 0.2"
 
@@ -83,15 +84,12 @@ def write(a, ops, alg, launch, pm, meas, job, run, sizes, lays, nodes, ppn, leaf
     for i, op in enumerate(ops):
         tags = map_tags(op, launch)
         m_op = param_map(alg, pm.rule, pm.consts, pm.fit if i == 0 else {"from": ops[0], "op": op})
-        u = Model(op, sizes or [1], lays, {"N": [1, nodes], "ppn": [1, ppn],
-                                          "m": [int(min(sizes or [1])), int(max(sizes or [1]))]},
-                  mem=launch, tags=tags,
-                  algorithms={alg: {"leaf": leaf, "restrictions": [], "mask": 0, "inner": [],
-                                    "param_map": m_op.to_dict()}})
+        u = select_variant(tags, lays, {"N": [1, nodes], "ppn": [1, ppn],
+                                        "m": [int(min(sizes or [1])), int(max(sizes or [1]))]})
+        x = u.model(coll_algo(catalog_entry(op, alg, {"func_name": leaf} if leaf else {}), theta=m_op))
         if i == 0:
             u.jobs = [job] if job else []
-            for r in meas:
-                u.measurements.append(dict(r, alg=alg))
+            x.data.meas = [dict(r) for r in meas]
             u.runs = [run]
         else:
             u.notes.append(f"param map from {ops[0]}'s calibration")
@@ -194,7 +192,7 @@ def pick_unit(a, op, alg, units):
     """The unit of FILE to refit: of op, a param map of alg with measurements, of the launch kind
     --launch names, else of one with the same buffers (params.load_maps' rule); without --launch,
     the only one."""
-    found = [u for u in units if u.op == op and is_map_unit(u) and alg in u.algorithms and u.measurements]
+    found = [u for u in units if u.op == op and is_map_unit(u) and any(x.data.meas for x in u.by_name(alg))]
     kinds = ", ".join(sorted({u.mem for u in found})) or "none"
     what = f"--refit {a.refit}: {op} {alg}"
     if a.launch is None:
@@ -219,10 +217,21 @@ def followers(f, op, alg, launch):
     calibration: its fit is {"from": op})."""
     out = []
     for u in f.units:
-        pm = (u.algorithms.get(alg) or {}).get("param_map") or {}
+        pm = map_dict(u, alg)
         if is_map_unit(u) and u.mem == launch and u.op != op and (pm.get("fit") or {}).get("from") == op:
             out.append(u.op)
     return out
+
+
+def map_dict(u, alg):
+    """The param map of alg in a unit as a dict ({} if none; the raw entry of one of another rule
+    version)."""
+    for x in u.by_name(alg):
+        if getattr(x, "stale_map", None):
+            return x.stale_map
+        if isinstance(x.algo.theta, param_map):
+            return x.algo.theta.to_dict()
+    return {}
 
 
 def refit(a, ops, alg, fixed):
@@ -237,10 +246,11 @@ def refit(a, ops, alg, fixed):
             print(f"--refit: in {a.refit}, the {u.mem} map of {ops[0]} also serves {', '.join(more)}; refitted "
                   "with it (--also names others)", file=sys.stderr)
             ops = ops + more
-    meas = [{k: v for k, v in r.items() if k != "alg"} for r in u.measurements if r["alg"] == alg]
-    # the constants the earlier fit had fixed (read from the raw entry: a map of another rule version,
-    # which a refit replaces, would not load), then --unset and --set over them
-    stored = ((u.algorithms[alg].get("param_map") or {}).get("fit") or {}).get("set") or {}
+    x = next(x for x in u.by_name(alg) if x.data.meas)
+    meas = [dict(r) for r in x.data.meas]
+    # the constants the earlier fit had fixed (from the raw entry of a map of another rule version, which
+    # a refit replaces), then --unset and --set over them
+    stored = (map_dict(u, alg).get("fit") or {}).get("set") or {}
     unknown = sorted(k for k in stored if k not in a.mod.DEFAULTS)
     if unknown:
         print(f"--refit: {', '.join(unknown)} fixed in {a.refit} are no constants of the {a.rule} rule; dropped",
@@ -255,8 +265,8 @@ def refit(a, ops, alg, fixed):
     pm, lines = fit_map(a, ops[0], alg, meas, merged)
     run = {"mode": "refit", "fit": pm.fit, "from": a.refit, "n_measurements": 0}
     job = u.jobs[0] if u.jobs else None
-    return ops, pm, lines, meas, job, run, u.sizes, u.layouts, u.domain["N"][1], u.domain["ppn"][1], \
-        u.algorithms.get(alg, {}).get("leaf"), u.mem
+    return ops, pm, lines, meas, job, run, sorted({r["m"] for r in meas}), u.layouts, u.domain["N"][1], \
+        u.domain["ppn"][1], x.algo.entry.keys.get("func_name"), u.mem
 
 
 def main(argv=None):

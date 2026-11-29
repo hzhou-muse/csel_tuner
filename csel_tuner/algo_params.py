@@ -114,9 +114,8 @@ def theta_of_req(req, op, pm):
 
 
 def model_maps(model):
-    """{alg: param_map} recorded in a model's algorithm entries."""
-    return {alg: param_map.from_dict(alg, info["param_map"]) for alg, info in model.algorithms.items()
-            if info.get("param_map")}
+    """{alg: param_map} of a variant's models measured at a map."""
+    return {x.name: x.algo.theta for x in model.models.values() if isinstance(x.algo.theta, param_map)}
 
 
 def load_maps(path, op, launch):
@@ -129,16 +128,14 @@ def load_maps(path, op, launch):
         [u for u in units if is_device(u.tags.get("launch")) == is_device(launch)]
     out = {}
     for u in same:
-        for alg, info in u.algorithms.items():
-            if info.get("param_map"):
-                out[alg] = param_map.from_dict(alg, info["param_map"])
+        out.update(model_maps(u))
     return out
 
 
 def map_tags(op, launch):
     """The tags of a param-map unit (algoparam's output): a model unit's, plus kind=param_map, so
     that it never takes the place of the collective's model in a file."""
-    from .model import default_tags
+    from .variant import default_tags
     return dict(default_tags(op, launch), kind="param_map")
 
 

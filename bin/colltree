@@ -120,12 +120,13 @@ sys.path.insert(0, os.path.dirname(HERE))
 import numpy as np  # noqa: E402
 
 from csel_tuner.kinds import canon_condition, has_gpu_coll, has_msg_size, is_device, is_rooted, measured, variants  # noqa: E402
-from csel_tuner.model import ModelFile, parse_sel, tag_key, tag_str  # noqa: E402
+from csel_tuner.model import ModelFile  # noqa: E402
 import csel_tuner.restrict as restrict  # noqa: E402
 from csel_tuner.restrict import GPU_COLL, GPU_LOCAL, role_layout, set_name, set_prefix  # noqa: E402
 from csel_tuner.single import is_pof2  # noqa: E402
 from csel_tuner.growth import classes as growth_classes, table as growth_table  # noqa: E402
 from csel_tuner.algo_params import is_map_unit, model_maps, size_str  # noqa: E402
+from csel_tuner.variant import input_conditions, parse_sel, tag_key, tag_str  # noqa: E402
 from csel_tuner.tree import (CSEL_NAME, cond_depth, file_choice, fit_tree, json_tree, label_tree,  # noqa: E402
                              prune_to, regret_stats, select)
 
@@ -525,7 +526,7 @@ def variant_base(model):
     """The mask of the unit's input conditions that hold (its tags' variant), set at all its
     layouts: the precheck finds an input condition only where an algorithm restricts on it."""
     base = 0
-    for r, v in model.tags.get("variant", {}).items():
+    for r, v in input_conditions(model.tags).items():
         if r in model.conditions:
             bit = 1 << model.conditions.index(r)
             base |= bit if v else 0
@@ -539,7 +540,7 @@ def variant_report(op, mem, units, trees):
     e.g. user ops) and those missing, each with the subtree its calls reach (the dispatch's largest
     built subset of its input conditions, before any set condition)."""
     m0 = units[0]
-    have = [m.tags.get("variant", {}) for m in units]
+    have = [input_conditions(m.tags) for m in units]
     groups = {}             # (what, target mask) -> [variant]
     for v in variants(op, m0.conditions):
         if any(all(h.get(k) == x for k, x in v.items()) for h in have):
@@ -573,8 +574,9 @@ def drop_bit(model, bit):
     """Leave a condition that holds everywhere in the model (gpu in a model of
     device buffers) out of its layout masks and its algorithms' restrictions."""
     model.masks = {lay: mk & ~bit for lay, mk in model.masks.items()}
-    for info in model.algorithms.values():
-        info["mask"] = info.get("mask", 0) & ~bit
+    name = model.conditions[bit.bit_length() - 1]
+    for x in model.models.values():
+        x.algo.restrictions = [r for r in x.algo.restrictions if r != name]
 
 
 def x_of(m, lay, size):
@@ -603,9 +605,9 @@ def pick_variant(units, caller):
     else the first; None if there are none."""
     if not units:
         return None
-    mine = caller.tags.get("variant", {})
+    mine = input_conditions(caller.tags)
     for m, S in units:
-        v = m.tags.get("variant", {})
+        v = input_conditions(m.tags)
         if all(v[k] == mine[k] for k in v if k in mine):
             return m, S
     return units[0]
@@ -626,70 +628,78 @@ def stale(model, S, out, built, tol):
     trees = {k[len("name="):]: v for k, v in out.items()}
     slot = "device" if is_device(m.mem) else "host"
     found, notes = [], []
-    for c in [x for x in m.algorithms if m.is_compositional(x) and x in m.curves]:
+    for c in [x for x, y in m.fitted().items() if y.algo.is_compositional]:
         uses = {}
         for lay in m.layouts:
             mask = S.effective(m.masks.get(lay, 0))
             for size in m.sizes:
                 if S.choose(mask, x_of(m, lay, size)) == c:
                     uses.setdefault(lay, set()).add(size)
-        if not uses:
-            continue
-        # a model grown over job sizes has run c under several inner selections, each at its own layouts
-        by_hash = {}
-        for lay in uses:
-            by_hash.setdefault(m.inner_at(c, lay), []).append(lay)
-        for h, lays in by_hash.items():
-            if not h or h not in m.inner_files:
-                notes.append(f"{c}: no inner selection recorded; not checked")
-                continue
-            old = {k[len("name="):]: v for k, v in json.loads(m.inner_files[h]).items()}
-            for inner in m.algorithms[c]["inner"]:
-                coll, comm, cond = parse_inner(inner)
-                on_device = slot == "device" and cond.get(GPU_LOCAL) != 0
-                target = pick_variant(built.get((coll, "host" if cond.get(GPU_LOCAL) == 0 else slot)), m)
-                if target is None:
-                    notes.append(f"{c}: inner {inner}: {coll}'s tree is not in this output; not checked")
-                    continue
-                if comm not in ("node_comm", "node_roots_comm", "comm", "self"):
-                    notes.append(f"{c}: inner {inner}: unknown communicator; not checked")
-                    continue
-                mi, Si = target
-                by_leaf = {mi.leaf(x): x for x in mi.algorithms}
-                idx = {size: i for i, size in enumerate(mi.sizes)}
-                at = {}             # inner layout -> sizes at which some outer call uses c
-                for lay, sizes in ((x, uses[x]) for x in lays):
-                    r = role_layout(lay, comm)
-                    if r[0] * r[1] > 1:
-                        at.setdefault(r, set()).update(sizes)
-                for r, sizes in sorted(at.items()):
-                    diff = {}
-                    for size in sorted(sizes):
-                        if size not in idx:
-                            continue
-                        for gpu_coll in ((True, False) if on_device else (None,)):
-                            x = x_of(mi, r, size)
-                            if gpu_coll is not None:
-                                x["cond"][GPU_COLL] = gpu_coll and has_gpu_coll(coll)
-                                x["cond"][GPU_LOCAL] = True
-                            new = by_leaf.get(file_choice(trees, f"{coll}-intra", x, mi.conditions))
-                            try:
-                                was = by_leaf.get(file_choice(old, f"{coll}-intra", x, mi.conditions))
-                            except (KeyError, ValueError):
-                                was = None
-                            if new == was or new is None or was is None or was not in mi.curves:
-                                continue
-                            i = idx[size]
-                            ratio = 2 ** (Si.p(new, r)[i] - Si.p(was, r)[i])
-                            if abs(np.log(ratio)) > np.log(tol):
-                                v = diff.setdefault((new, was), [])
-                                if not v or v[-1][0] != size:
-                                    v.append((size, ratio))
-                    for (new, was), v in diff.items():
-                        rs = [q for _, q in v]
-                        found.append((c, inner, r, [size for size, _ in v], new, was,
-                                      float(np.exp(np.mean(np.log(rs))))))
+        # a model grown over job sizes has c under several inner selections, each at its own layouts
+        by_model = {}
+        for lay, sizes in uses.items():
+            xc = m.owner(c, lay) or m.current(c)      # where it has no curve: its latest fit
+            by_model.setdefault(xc.key(), (xc, {}))[1][lay] = sizes
+        for xc, lay_sizes in by_model.values():
+            notes += stale_one(c, xc, lay_sizes, m, slot, trees, built, tol, found)
     return found, notes
+
+
+def stale_one(c, xc, uses, m, slot, trees, built, tol, found):
+    """stale() for one model xc of the compositional algorithm c, at the layouts it has curves for
+    where the output chooses c (uses: {layout: sizes}); appends to found, returns notes."""
+    notes = []
+    if xc.algo.inner is None or xc.algo.inner.tree is None:
+        notes.append(f"{c}: no inner selection recorded; not checked")
+        return notes
+    old = {k[len("name="):]: v for k, v in json.loads(xc.algo.inner.tree).items()}
+    for inner in [str(i) for i in xc.algo.entry.inner]:
+        coll, comm, cond = parse_inner(inner)
+        on_device = slot == "device" and cond.get(GPU_LOCAL) != 0
+        target = pick_variant(built.get((coll, "host" if cond.get(GPU_LOCAL) == 0 else slot)), m)
+        if target is None:
+            notes.append(f"{c}: inner {inner}: {coll}'s tree is not in this output; not checked")
+            continue
+        if comm not in ("node_comm", "node_roots_comm", "comm", "self"):
+            notes.append(f"{c}: inner {inner}: unknown communicator; not checked")
+            continue
+        mi, Si = target
+        by_leaf = {y.algo.leaf: y.name for y in mi.models.values()}
+        fitted_i = mi.fitted()
+        idx = {size: i for i, size in enumerate(mi.sizes)}
+        at = {}             # inner layout -> sizes at which some outer call uses c
+        for lay, sizes in uses.items():
+            r = role_layout(lay, comm)
+            if r[0] * r[1] > 1:
+                at.setdefault(r, set()).update(sizes)
+        for r, sizes in sorted(at.items()):
+            diff = {}
+            for size in sorted(sizes):
+                if size not in idx:
+                    continue
+                for gpu_coll in ((True, False) if on_device else (None,)):
+                    x = x_of(mi, r, size)
+                    if gpu_coll is not None:
+                        x["cond"][GPU_COLL] = gpu_coll and has_gpu_coll(coll)
+                        x["cond"][GPU_LOCAL] = True
+                    new = by_leaf.get(file_choice(trees, f"{coll}-intra", x, mi.conditions))
+                    try:
+                        was = by_leaf.get(file_choice(old, f"{coll}-intra", x, mi.conditions))
+                    except (KeyError, ValueError):
+                        was = None
+                    if new == was or new is None or was is None or was not in fitted_i:
+                        continue
+                    i = idx[size]
+                    ratio = 2 ** (Si.p(new, r)[i] - Si.p(was, r)[i])
+                    if abs(np.log(ratio)) > np.log(tol):
+                        v = diff.setdefault((new, was), [])
+                        if not v or v[-1][0] != size:
+                            v.append((size, ratio))
+            for (new, was), v in diff.items():
+                rs = [q for _, q in v]
+                found.append((c, inner, r, [size for size, _ in v], new, was,
+                              float(np.exp(np.mean(np.log(rs))))))
+    return notes
 
 
 def same_as_subset(trees, owner_sets):
@@ -953,15 +963,16 @@ def main(argv=None):
             sys.exit(f"{path}: no unit selected by --unit/--colls (its units: "
                      + "; ".join(tag_str(u.tags) for u in f.units) + ")")
         units += [(path, u) for u in found]
-        for u in found:                 # a param map of another rule version: refused before any work
+        for u in found:                 # two fits of one algorithm: refused before any work
             try:
                 model_maps(u)
+                u.fitted()
             except ValueError as e:
                 sys.exit(f"{path}: {tag_str(u.tags)}: {e}")
     # per collective and memory kind (host, or device: launch kind gpu or device), its variant units
     colls = {}
     for path, m in units:
-        if is_rooted(m.op) and (m.tags.get("variant") or {}).get("inplace"):
+        if is_rooted(m.op) and m.tags.get("inplace"):
             sys.exit(f"{path}: {tag_str(m.tags)}: an in-place unit of a rooted collective (MPI_IN_PLACE at the "
                      "root only, so a dispatch on it would differ between ranks); leave it out with --unit "
                      f"coll={m.op},inplace=0, or remeasure without it")
@@ -1036,7 +1047,8 @@ def main(argv=None):
     warned = set()
 
     def leaf_params(m, alg):
-        rec = m.algorithms.get(alg, {}).get("params")
+        theta = m.current(alg).algo.theta
+        rec = theta if isinstance(theta, dict) else None
         if rec is None:
             rec = LEGACY_PARAMS.get(m.op, {}).get(alg, {})
             if rec and (m.op, alg) not in warned:
@@ -1063,7 +1075,7 @@ def main(argv=None):
         th = pm.theta_arrays(X["p"][idx], X["m"][idx])
         labels = list(zip(*(th[k].tolist() for k in pm.params)))
         key = "algorithm=" + m.leaf(o)
-        base, force = m.algorithms.get(o, {}).get("params") or {}, override.get(o, {})
+        base, force = {}, override.get(o, {})
 
         def leaf_of(lab):
             return {key: dict(base, **dict(zip(pm.params, lab)), **force)}
