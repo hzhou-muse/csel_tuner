@@ -223,8 +223,9 @@ class select_variant(coll_variant):
         return self.current(name).algo.leaf
 
     def left_out(self):
-        """The names of the algorithms that fail without a restriction (select_model.left_out)."""
-        return sorted({x.name for x in self.models.values() if x.left_out()})
+        """The names of the algorithms with a failed precheck their restrictions do not explain
+        (select_model.left_out): never selected, and kept without a fit (update_masks)."""
+        return sorted({x.name for x in self.models.values() if x.left_out(self.conditions, self.masks)})
 
     def feasible(self):
         """{layout: names of the algorithms that ran there}: the latest precheck of each model."""
@@ -247,7 +248,9 @@ class select_variant(coll_variant):
 
     def update_masks(self, algs):
         """Masks from the prechecks: the conditions true at each layout, inferred from which of the
-        algorithms (catalog_entry or coll_algo objects) ran. Returns notes."""
+        algorithms (catalog_entry or coll_algo objects) ran; then the fit of an algorithm that is
+        left out under them is dropped (selection never uses it; its measurements can refit it).
+        Returns notes."""
         feas, notes = self.feasible(), []
         on, off = mem_known(self.conditions, self.launch)
         for lay in self.layouts:
@@ -258,6 +261,11 @@ class select_variant(coll_variant):
                 notes.append("N=%d ppn=%d: conditions %s not decided by the algorithms, taken as false" % (
                     lay[0], lay[1], ",".join(self.conditions[k] for k in range(len(self.conditions))
                                              if undecided >> k & 1)))
+        for x in self.models.values():
+            if x.fit is not None and x.left_out(self.conditions, self.masks):
+                x.fit = None
+                notes.append("%s: left out (a precheck failed where its restrictions hold); its fit dropped"
+                             % x.key())
         return notes
 
     def sets(self):
@@ -272,7 +280,8 @@ class select_variant(coll_variant):
 
     def set_models(self, mask):
         """The fitted models allowed in a set (their mask a subset of it), none left out."""
-        return [x for x in self.fitted().values() if x.algo.allowed(self.conditions, mask) and not x.left_out()]
+        return [x for x in self.fitted().values()
+                if x.algo.allowed(self.conditions, mask) and not x.left_out(self.conditions, self.masks)]
 
     def set_algs(self, mask):
         """The names of set_models(mask)."""
