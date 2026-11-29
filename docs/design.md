@@ -33,7 +33,7 @@ bin/collmodel (driver, Python)                server/mpisrv (one MPI job of P ra
   csel_tuner.server.Server   -- batch of  -->   the requested sub-communicator measures,
                              <-- replies ---    rank 0 writes one JSON reply per request
         |
-        v  model file (collmodel/6 .model: units of measurements + fit)
+        v  model file (collmodel/7 .model: variants of measurements + fit)
 bin/colltree (builder v3)  -->  tuning JSON  -->  MPIR_CVAR_COLL_SELECTION_JSON_FILE
 ```
 
@@ -320,8 +320,11 @@ predicted regret of choosing a at point i):
 
 ## 8. File formats
 
-**Model files** (collmodel/6 text, `*.model`; the JSON collmodel/5, /4
-and the one-algorithm collmodel/1): see [model_file.md](model_file.md).
+**Model files** (collmodel/7 text, `*.model`, and collparam/1 for parameter
+models: the only formats the tools read, which may include other model
+files; collmodel/6 converts with `tools/convert_v6.py`, the JSON
+collmodel/3 to /5 with `tools/convert_legacy.py`): see
+[model_file.md](model_file.md) and §15.
 
 **Tuning JSON:** CSEL subtrees, the restriction sets (`name=bcast-intra-0`,
 ...), loaded with `MPIR_CVAR_COLL_SELECTION_JSON_FILE`; each replaces MPICH's
@@ -596,11 +599,11 @@ MPICH's default, per restriction set (e.g. single-node / multi-node).
 
 ## 12. Incremental models and batch strategies
 
-Status (2026-10-31): implemented (`csel_tuner/model.py`, `bin/collmodel
---model / --layouts / --colls / --launch / --merge / --import`, `bin/colltree`
-on collmodel/5, written as collmodel/6 text since 2026-11-22) and tested on the replay and in local
-functional runs,
-except `--refit` and continuing the layout loop when adding (§13).
+Status (2026-11-29): implemented (`csel_tuner/variant.py`, `algo_model.py`, `model_file.py`,
+`run_unit.py`, `campaign.py`; `bin/collmodel --model / --layouts / --colls / --launch /
+--merge`, `bin/colltree`; collmodel/7 text with includes and merging, §12.5; the structure of the
+model, §15) and tested on the replay and in local functional runs, except a `--refit` command and
+continuing the layout loop when adding (§13).
 
 **Principle.** Two tools around one model file, and the plan of what to
 measure when outside both:
@@ -618,7 +621,8 @@ measure when outside both:
 
 ### 12.1 The model file: data and fit
 
-One unit of a model file ([model_file.md](model_file.md)) has two sections:
+One variant of a model file ([model_file.md](model_file.md), §15) holds, per algorithm, two
+independent parts (either may be empty):
 
 - **`data`**, the source of truth: every measurement as a record (op,
   algorithm, N, ppn, m, the repetitions `t_us`, `wall_us`, the job, the
@@ -630,9 +634,9 @@ One unit of a model file ([model_file.md](model_file.md)) has two sections:
   hash, with its content (tens of kB).
 - **`fit`**, derived: the per-algorithm layout models (§5) per restriction
   set, the selection and the regret estimate, with the fitting code's
-  version. `collmodel --refit` recomputes it from `data` (not implemented
-  yet). A fit of version 1 lacks the stored penalty, which is refitted from
-  its curves on load; tools refuse a fit of any other version.
+  version. Curves are refit from the measurements (`algo_fit.refit`) when
+  blocks of a variant with measurements of their own merge (§12.5); a
+  `collmodel --refit` command is not there yet.
 
 **Growth anchors** (`collmodel --growth-anchors`) are records of a fixed
 point set: every modeled algorithm at an N ladder (powers of two) × a few
@@ -675,7 +679,7 @@ order, keyed by the exact request, with probes and error replies mixed in,
 and replays only in order up to the first miss. A merged, deduplicated
 table with provenance is what sampling and fitting need, and one file is
 also what moves between clusters and kits. Existing collmodel/3 models
-import from their journals.
+convert from their journals (`tools/convert_legacy.py`).
 
 ### 12.2 collmodel: measure into a model
 
@@ -726,8 +730,9 @@ import from their journals.
   launch kind, each unit with its own journal, budget (`--budget-h`) and a
   `done` record, so `--resume` skips finished units and a killed job loses
   at most the unit in progress. All go into one `--out` file, which keeps
-  its other units and gets those of `--model` it lacks; `--merge` combines
-  files from split jobs (a unit in two files must be the same).
+  its other units and includes the `--model` file (§12.5); `--merge`
+  combines files from split jobs into one self-contained file (a unit in
+  two files must be the same).
 - **Leaf parameters.** mpisrv's info record lists the global int and enum
   CVARs; each algorithm with `extra_params` records the values of its
   parameters' CVARs (model_file.md), which colltree writes into the leaves.
@@ -843,9 +848,55 @@ once they settle. Validation stays part of every strategy: the same
 algorithm can cost differently by how it is selected (§10), which no model
 of forced measurements predicts.
 
+### 12.5 Includes and merging: a run adds only what it measured
+
+A campaign grows step by step: an initial run over the whole collection,
+then reruns or expansions of a few collectives or algorithms, then param
+map calibrations, each followed by new trees. Writing each step as a whole
+new model means rewriting every unit it did not touch (hundreds of MB for a
+large collection), and splitting the model into a file per collective
+instead runs into colltree refusing a unit given in two files and
+`--unit`/`--colls` applying to every file alike.
+
+So a model file may **include** others and hold only what its runs
+measured, and **blocks of one variant merge** in the order read
+(model_file.md, "Loading"). `collmodel --model X --out Y` writes Y as
+`include X` and appends each unit when its run ends; colltree, given Y,
+builds from every variant of X with Y's blocks merged onto them. The rules
+are kept small on purpose:
+
+- **One format.** Includes, merging and appending live in one reader and
+  writer (`model_file.py`); older formats left the library for standalone
+  converters, so the main code has one path.
+- **Merge by measurement, never by curve.** A later block's measurements
+  replace the earlier ones at their key (algorithm, N, ppn, m, kind), so a
+  variant's data can be split across runs and files; curves are refit from
+  the merged measurements, unless the later block's measurements cover all
+  of the earlier's (its curves were fitted on all of them: a run that adds
+  to a variant writes it whole). Jobs and runs repeated in both are kept
+  once, so a block merging onto itself changes nothing.
+- **Append, do not rewrite.** A run appends its finished unit; a run cut
+  short leaves nothing in the file (its journal keeps the measurements for
+  `--resume`), and a block cut short by a kill has no `@end` and is left
+  out on reading.
+- **Later wins**, in a fixed order (depth-first, includes in order, then
+  the file's own blocks), so a file reads the same wherever it is loaded.
+- **No silent merges across files.** Every merge of a block from another
+  file is reported with both files, and a change of MPICH library between
+  them is a warning: a rerun on another MPICH is legitimate, but mixing
+  data measured on two libraries in one tuning file should be a decision,
+  not an accident.
+- **Pinned includes.** `collmodel` writes the included file's sha256, so a
+  base changed after a rerun was written against it is an error rather
+  than a different model. Paths are relative to the including file, so a
+  directory of files moves as a whole.
+- **Writing keeps the structure.** A run appends its own blocks and keeps
+  the include lines; `--merge` is the one way to flatten, for a
+  self-contained file to archive or hand over.
+
 ## 13. Limitations and next steps
 
-- **Incremental models** (§12): no `--refit` yet; adding to a
+- **Incremental models** (§12): no `--refit` command yet; adding to a
   model samples the given algorithms at the measured layouts and the given
   `--layouts`, but does not continue the layout loop (risk and random
   checks, the regret estimate) on its own.
@@ -870,8 +921,10 @@ of forced measurements predicts.
 - The v1 p90 error estimate is unreliable (few random checks); v2's regret
   estimate is reliable on the replay.
 - **Algorithm parameters** (§14): one rule (circ_graph's chunk_size and
-  q_len). Maps live inside the model's algorithm entries; per-algorithm
-  model files with links, and MPICH loading a map itself, are not there yet.
+  q_len). A map is part of a measured algorithm's identity (its key, §15);
+  MPICH loading a map itself is not there yet.
+- **Auto algorithms** (§15): the model holds them (MPICH's selection with a
+  tree, as a coll_algo), but no strategy measures them yet.
 
 ## 14. Algorithm parameters: param maps
 
@@ -949,12 +1002,13 @@ the others.
 **Measuring at the map.** collmodel `--param-map` sets, in every request of
 a mapped algorithm, its parameter CVARs (`MPIR_CVAR_<COLL>_<cvar_param>`,
 as MPICH's gen_coll.py names them) to theta\*(p, m), through mpisrv's
-per-request `cvar.*` (§3.5), and records the theta with each measurement.
+per-request `cvar.*` (§3.5).
 The algorithm is already forced by its CVAR there, so the parameters take
 the same path; the alternative, MPICH evaluating a loaded map itself for a
 forced algorithm, needs a hook in MPICH and can replace this later without
-changing the model. The map goes into the algorithm's entry with its hash;
-the journal checks it on `--resume`; a model with a map keeps measuring at
+changing the model. The map is part of the algorithm's identity (its key,
+`map=rule@hash`, §15); the journal checks it on `--resume`; a model with a
+map keeps measuring at
 it, and another map for the same algorithm is refused (re-tuning needs a new
 model, since the old measurements ran at the old theta). The curves are
 then the algorithm's times at theta\*, a lower envelope across theta
@@ -970,3 +1024,75 @@ size, as with every msg_size split. On device buffers MPICH clamps a packed
 chunk to the pool cell (`MPIR_CVAR_CIRC_GRAPH_CHUNK_SIZE`), so a cap C above
 the cell acts as the cell; algoparam measures each such schedule once and
 collmodel warns.
+
+## 15. The structure of a model: variants, algorithms, identities
+
+Status (2026-11-29): implemented (`csel_tuner/variant.py`, `algo_model.py`,
+`coll_algo.py`, `algo_params.py`, `model_file.py`; the run layer in
+`run_unit.py` and `campaign.py`).
+
+```
+model file                 a file of variants; load/save only (model_file.py)
+  coll_variant             one collective under one variant: frame, jobs, runs, masks
+    algo_model             the performance model of one coll_algo under that variant
+      coll_algo            identity: catalog entry + theta + inner, or auto + tree; restrictions
+      algo_data            measurements, prechecks
+      algo_fit             curves on its size grid, penalty -> LayoutModel
+```
+
+**A variant is every condition that defines a performance model**: the
+collective, its input conditions (in place, builtin and commutative op),
+the launch kind (host or device buffers, GPU_COLL), the datatype and, for
+the v-collectives, the count pattern. These are the tags of a variant. How
+a tool uses a condition (a dispatch key in the tree, a set condition, only
+provenance) is a separate choice that does not change the storage.
+Layout conditions (single node, pof2, hierarchical, ...) are not variants:
+they hold at some layouts of one model and form its restriction sets (§11).
+A `select_variant` holds the selection models, with the masks per layout
+from the prechecks; a `param_variant` the parameter models of a
+calibration (§14).
+
+**An algorithm's identity is a coll_algo.** A catalog algorithm with
+another theta (its leaf parameters: a point, or a param map theta\*(p, m)),
+or a compositional one under another inner selection, is another
+algorithm: its measurements and curves are its own. A coll_algo is
+self-contained (the catalog entry is copied, the map's constants and the
+inner tree's text are part of it), so a model file reads without the
+catalog. Its key is how the file names it (`circ_graph
+map=circ_graph@9c1e...`, `smp inner=3fa2...`). MPICH's selection itself is
+a coll_algo too, `auto`, with a tree (a tuning file) or the built-in one; a
+compositional algorithm's inner selection is such an auto algorithm.
+
+- **Restrictions are declared**, not derived: a catalog algorithm has its
+  entry's (a compositional one only its own, not its inner tree's); an
+  auto algorithm the ones it is given, by default those common to every
+  leaf its tree reaches (`parse_tree_restrictions`).
+- **One inner tree per run.** MPICH reads the selection file at init, so a
+  run measures every compositional algorithm under the same tree (the one
+  `--inner-selection` names). A variant grown over several runs may hold
+  one algorithm under several trees, each a model of its own at the
+  layouts it measured; selection sees them together (`fitted()`: the
+  union of their curves, the later at a layout both have), and colltree's
+  staleness check compares each with the tree of its own measurements.
+
+**An algo_model is everything known about one coll_algo in its variant**,
+and its two parts are independent: measurements without a fit (a run cut
+short), a fit without measurements (imported or synthetic curves), or both.
+What it can do follows from what it has: predicting needs a fit, being
+**left out** (unrestricted, but its latest precheck failed somewhere) needs
+prechecks. The size grid belongs to the fit, not to the variant.
+
+**Data, derived state and IO are apart.** A variant does no IO; the model
+file exists only while it is read or written (`model_file.py`). Masks,
+left-out algorithms and the variant's grid are derived from the data, and
+only the costly penalty a(m) is cached in the file.
+
+**The run layer.** `coll_campaign` runs one collmodel invocation: its units
+in order, one server per launch kind, the job clock. A `coll_unit` is one
+operation (create, extend, growth anchors) on one variant over one or more
+jobs: its journal, its transport (server or replay), the coll_algo it binds
+each algorithm name to, its strategy, and a `unit_record` in the variant's
+runs when it ends. A job of the variant keeps the facts of an execution
+(hosts, library, start, end); the settings it ran with are the run's
+(`unit_record.settings`).
+

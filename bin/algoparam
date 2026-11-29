@@ -23,9 +23,9 @@ scale the tuning file serves). Its fit takes the constants F, A, Fb, C over a po
 that minimize the p98 regret of the rows, then their mean log regret. A q_len sweep (--qlen) at
 the fitted chunk on the full allocation at m >= 16M sets the large-message q_len.
 
-The output holds one unit per collective (--op and each --also of its family, the same map; a
-model unit's tags plus kind=param_map): the algorithm's entry with its param_map, and the lead's
-measurements with the parameters of each. An existing --out keeps its other units. --refit FILE
+The output is a parameter model file (collparam/1, docs/model_file.md) with one unit per collective
+(--op and each --also of its family, the same map): the algorithm with its param map as the fit,
+and the lead's measurements with the parameters of each. An existing --out keeps its other units. --refit FILE
 refits from the measurements in FILE without measuring: the constants its fit had fixed with --set
 (recorded in the fit report, "set") are fixed again; a --set replaces one, --unset drops one. In a
 file with units of several launch kinds, --launch picks one (as collmodel --param-map does: that
