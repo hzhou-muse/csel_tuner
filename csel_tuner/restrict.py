@@ -3,7 +3,7 @@
     feas, masks, notes = precheck(probe, layouts, algs, bits)
     sets = plan_sets(algs, bits, masks)    # [(mask, layouts, [alg names])], mask 0 first
 
-bits: the catalog's restrictive conditions (algos.Catalog.restriction_bits(),
+bits: the catalog's restrictive conditions (coll_algo.catalog.restriction_bits(),
 one numbering for every collective; restrictions are positive conditions).
 probe(n, ppn, alg_name) -> (ok, msg): one call of the algorithm forced on the
 layout (live: a probe=1 request with MPIR_CVAR_COLLECTIVE_FALLBACK=error, so

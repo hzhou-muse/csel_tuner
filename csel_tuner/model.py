@@ -34,6 +34,8 @@ import os
 
 import numpy as np
 
+from .coll_algo import file_hash
+from .coll_algo import tree_text as inner_text
 from .kinds import canon_condition, datatype, is_v, run_variant
 from .restrict import infer_mask, mem_known
 from .single import LayoutModel
@@ -79,16 +81,6 @@ def parse_sel(text):
             raise ValueError("%s: need KEY=VALUE" % kv)
         out[k.strip()] = v.strip()
     return out
-
-
-def file_hash(text):
-    return hashlib.sha256(text.encode()).hexdigest()[:16]
-
-
-def inner_text(text):
-    """A tuning file loaded for inner calls as a model keeps it: with a final newline (a .model file
-    holds it in a verbatim block); its hash names it."""
-    return text if text.endswith("\n") else text + "\n"
 
 
 def lay_key(lay):
@@ -317,7 +309,7 @@ class Model:
 
     def update_masks(self, algs):
         """Masks from the precheck: the conditions true at each layout, inferred
-        from which of the algorithms (catalog Alg objects) ran. Returns notes."""
+        from which of the algorithms (catalog_entry objects) ran. Returns notes."""
         feas, notes = self.feasible(), []
         on, off = mem_known(self.conditions, self.mem)
         for lay in self.layouts:
