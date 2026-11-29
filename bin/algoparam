@@ -228,27 +228,19 @@ def refit(a, ops, alg, fixed):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Calibrate a parameterized algorithm's param map (docs/usage.md, section 6.8).")
-    ap.add_argument("--op", required=True, help="the collective to calibrate (bcast-like: bcast; reduce-like: "
-                    "allreduce)")
-    ap.add_argument("--also", default="", help="collectives of the same family that take its map, e.g. "
-                    "ibcast,allgather for bcast, reduce for allreduce")
-    ap.add_argument("--alg", default="circ_graph", help="the algorithm (default circ_graph)")
-    ap.add_argument("--rule", help="its param rule, csel_tuner/param_<rule>.py (default: the algorithm's name)")
-    ap.add_argument("--catalog", help="coll_algorithms.txt: checks the algorithm's parameters and CVARs, and "
-                    "gives its leaf name")
-    ap.add_argument("--set", action="append", default=[], metavar="CONST=VALUE",
-                    help="fix a constant of the rule (circ_graph: F, A, Fb, C, M0, D, Q, Qb, Mq; sizes as 16K, 4M)")
-    ap.add_argument("--out", required=True, help="the param-map file (.model); its other units are kept")
-    ap.add_argument("--refit", metavar="FILE", help="refit from FILE's measurements, no measuring; the constants "
-                    "its fit had fixed with --set are fixed again")
-    ap.add_argument("--unset", action="append", default=[], metavar="CONST",
-                    help="with --refit: no longer fix a constant the earlier fit had fixed")
-    ap.add_argument("--launch", choices=["host", "gpu", "device"], help="the launch kind (collmodel --launch): "
-                    "host buffers (default), or device buffers with (gpu) or without GPU_COLL; with --refit, the "
-                    "unit of FILE to refit (that launch kind, else one with the same buffers)")
+    ap.add_argument("--op", required=True)
+    ap.add_argument("--also", default="")
+    ap.add_argument("--alg", default="circ_graph")
+    ap.add_argument("--rule")
+    ap.add_argument("--catalog")
+    ap.add_argument("--set", action="append", default=[], metavar="CONST=VALUE")
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--refit", metavar="FILE")
+    ap.add_argument("--unset", action="append", default=[], metavar="CONST")
+    ap.add_argument("--launch", choices=["host", "gpu", "device"])
     g = ap.add_argument_group("live")
-    g.add_argument("--launcher", help="command prefix that starts the server; mpisrv and max-m are appended")
-    g.add_argument("--site", help="launch through launch/config.sh with launch/sites/SITE.sh")
+    g.add_argument("--launcher")
+    g.add_argument("--site")
     g.add_argument("--nodes", type=int)
     g.add_argument("--ppn", type=int)
     g.add_argument("--env", action="append", default=[], metavar="KEY=VALUE")
@@ -256,7 +248,7 @@ def main(argv=None):
     g.add_argument("--max-m", type=int, default=1 << 26)
     g.add_argument("--batches", type=int, default=5)
     g.add_argument("--timeout", type=float, default=300)
-    g.add_argument("--log", help="JSONL log of every request and reply")
+    g.add_argument("--log")
     # the rule's own options: the rule is known from --alg/--rule, so those are parsed first (by a
     # parser without --help, so that --help lists the rule's options too)
     pre = argparse.ArgumentParser(add_help=False)

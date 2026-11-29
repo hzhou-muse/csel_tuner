@@ -681,67 +681,33 @@ def main_tree(keys):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description='Turn model files into an MPICH collective-selection JSON (docs/usage.md, section 7).')
-    ap.add_argument("--unit", metavar="KEY=VALUE,...", help="the units to use from the model files, by their "
-                    "tags (coll, launch, datatype, counts) or variant conditions (inplace, ...), e.g. "
-                    "coll=allgather,inplace=0; default: every unit of each file")
-    ap.add_argument("--colls", help="the collectives to build, e.g. bcast,ibcast; default: every collective "
-                    "among the selected units")
-    ap.add_argument("model", nargs="+", help="model files (collmodel/7): per collective "
-                    "one unit of host buffers, optionally one of device buffers")
-    ap.add_argument("--out", required=True, help="selection JSON to write")
-    ap.add_argument("--tol", type=float, default=0.005, help="allowed predicted geomean regret over the full tree")
-    ap.add_argument("--node-aware", action="store_true", help="also split on num_nodes and ppn (MPICH with "
-                    "pmodels/mpich#8048)")
-    ap.add_argument("--max-regret", type=float, default=1.5,
-                    help="pruning never lets a point's predicted regret rise above this")
-    ap.add_argument("--max-leaves", type=int, default=1024, help="size of the full tree before pruning")
-    ap.add_argument("--max-depth", type=int, help="at most this many nested condition levels per subtree; "
-                    "the depth is chosen by --depth-p90 (a compact file, e.g. MPICH's default)")
-    ap.add_argument("--depth-p90", type=float, default=1.10, help="with --max-depth: the smallest depth whose "
-                    "predicted p90 regret is at most this ...")
-    ap.add_argument("--depth-slack", type=float, default=0.02, help="... and within this of the deepest "
-                    "tree's p90; otherwise --max-depth")
-    ap.add_argument("--also", action="append", default=[], metavar="MODEL", help="fit jointly with this model of "
-                    "another network: every tree minimizes the regret over the points of both; the positional model's "
-                    "layouts decide the guard and the swap, so give the one with the most layouts first")
-    ap.add_argument("--leaf-cost", type=float, help="prune by price instead of --tol: a leaf stays only if it lowers "
-                    "its subtree's mean log2 regret by this much; one price across subtrees spends the leaves where "
-                    "they buy the most")
-    ap.add_argument("--msg-grid", type=int, metavar="B", help="size thresholds only at powers of B (readable numbers)")
-    ap.add_argument("--comm-grid", type=int, metavar="B", help="comm size thresholds only at powers of B")
-    ap.add_argument("--features", metavar="COND,...", help="the CSEL conditions splits may use, from comm_size, "
-                    "msg_size, pof2, num_nodes, ppn (default: comm_size, msg_size, pof2; with --node-aware also "
-                    "num_nodes, ppn)")
-    ap.add_argument("--min-fallback-algs", type=int, default=3, help="a set may call a subset's subtree that "
-                    "uses at least this many algorithms; a smaller one's algorithms are candidates directly")
-    ap.add_argument("--stale-tol", type=float, default=1.05, help="report a changed inner choice of a "
-                    "compositional algorithm when the model predicts the two more than this apart")
+    ap.add_argument("--unit", metavar="KEY=VALUE,...")
+    ap.add_argument("--colls")
+    ap.add_argument("model", nargs="+")
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--tol", type=float, default=0.005)
+    ap.add_argument("--node-aware", action="store_true")
+    ap.add_argument("--max-regret", type=float, default=1.5)
+    ap.add_argument("--max-leaves", type=int, default=1024)
+    ap.add_argument("--max-depth", type=int)
+    ap.add_argument("--depth-p90", type=float, default=1.10)
+    ap.add_argument("--depth-slack", type=float, default=0.02)
+    ap.add_argument("--also", action="append", default=[], metavar="MODEL")
+    ap.add_argument("--leaf-cost", type=float)
+    ap.add_argument("--msg-grid", type=int, metavar="B")
+    ap.add_argument("--comm-grid", type=int, metavar="B")
+    ap.add_argument("--features", metavar="COND,...")
+    ap.add_argument("--min-fallback-algs", type=int, default=3)
+    ap.add_argument("--stale-tol", type=float, default=1.05)
     ap.add_argument("--param", action="append", default=[], metavar="ALG.KEY=VALUE")
-    ap.add_argument("--size-condition", default="msg_size", choices=["msg_size", "avg_msg_size"],
-                    help="the CSEL condition of the size splits; avg_msg_size for an MPICH without msg_size")
-    ap.add_argument("--format", choices=["reserved", "legacy"], default="reserved",
-                    help="reserved: MPICH's reserved set names, reached by its built-in call=auto; legacy: "
-                    "<op>-intra-auto dispatches, <op>-intra-main swap choices and name=main, for an MPICH "
-                    "without the reserved names")
-    ap.add_argument("--nested-dispatch", action="store_true", help="with --format legacy: dispatch on "
-                    "restrictions with nested conditions (for an MPICH without dispatch=, pmodels/mpich#8048)")
-    ap.add_argument("--buffer-swap", action="store_true", help="host model only: the file measures buffer_swap "
-                    "(device buffers swap to host, then the host tree): every device call swaps "
-                    "(the local set <op>-intra-<gpu_local bit> is buffer_swap; legacy: <op>-intra-main is "
-                    "{gpu_local: buffer_swap, any: call=auto})")
-    ap.add_argument("--guard-above", metavar="P|auto", help="above comm size P (the largest sampled; auto: each "
-                    "unit's own largest measured comm size): "
-                    "each subtree's linear- or unclear-growth leaves replaced by logarithmic-growth algorithms, "
-                    "the classes from the models' growth anchors (csel_tuner/growth.py); a subtree it does not "
-                    "change stays as it is")
-    ap.add_argument("--linear-above", type=float, default=0.7, help="with --guard-above: the growth exponent "
-                    "that separates linear from logarithmic (growth.py)")
-    ap.add_argument("--into", metavar="FILE", help="write --out as FILE (MPICH's src/mpi/coll/coll_selection.json) "
-                    "with this run's subtrees in place of its own: the built collectives' intra subtrees "
-                    "replaced, new subtrees after their collective's, every other entry kept byte for byte")
-    ap.add_argument("--with", dest="with_files", action="append", default=[], metavar="FILE",
-                    help="also write the subtrees of FILE's collectives that this run does not build into --out "
-                    "(a tuning file for inner calls into another collective, or the final file)")
+    ap.add_argument("--size-condition", default="msg_size", choices=["msg_size", "avg_msg_size"])
+    ap.add_argument("--format", choices=["reserved", "legacy"], default="reserved")
+    ap.add_argument("--nested-dispatch", action="store_true")
+    ap.add_argument("--buffer-swap", action="store_true")
+    ap.add_argument("--guard-above", metavar="P|auto")
+    ap.add_argument("--linear-above", type=float, default=0.7)
+    ap.add_argument("--into", metavar="FILE")
+    ap.add_argument("--with", dest="with_files", action="append", default=[], metavar="FILE")
     a = ap.parse_args(argv)
     restrict.NAMES = a.format
     legacy = a.format == "legacy"

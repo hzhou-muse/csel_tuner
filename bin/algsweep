@@ -39,19 +39,19 @@ def one_probe(srv, op, alg, m, lay):
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(description='Quick sweep: does each algorithm of an op run, at one message size, on a few layouts?')
-    ap.add_argument("--op", default="bcast,allreduce", help="comma-separated ops")
+    ap = argparse.ArgumentParser(description='Does each algorithm run? (docs/usage.md, section 5)')
+    ap.add_argument("--op", default="bcast,allreduce")
     ap.add_argument("--catalog", required=True)
     ap.add_argument("--site", required=True)
     ap.add_argument("--nodes", type=int, required=True)
     ap.add_argument("--ppn", type=int, required=True)
     ap.add_argument("--mem", default="host", choices=["host", "device"])
-    ap.add_argument("--m", type=int, default=16384, help="message size in bytes (default 16 KiB)")
-    ap.add_argument("--layouts", help="NxPPN,... (default: a few of the allocation)")
-    ap.add_argument("--algs", help="only these algorithms")
-    ap.add_argument("--timeout", type=float, default=60, help="seconds without a reply that count as a hang")
-    ap.add_argument("--out", required=True, help="JSON result")
-    ap.add_argument("--server", default=None, help="the mpisrv binary (default server/mpisrv)")
+    ap.add_argument("--m", type=int, default=16384)
+    ap.add_argument("--layouts")
+    ap.add_argument("--algs")
+    ap.add_argument("--timeout", type=float, default=60)
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--server", default=None)
     a = ap.parse_args(argv)
 
     os.environ["SITE"], os.environ["MEM"] = a.site, a.mem

@@ -115,6 +115,24 @@ SITE=aurora python3 groundtruth/drive_check.py /tmp/drive --nodes 2 --ppn 96
 
 It must end with `DRIVE CHECK PASSED`.
 
+`bin/algsweep` then checks that each algorithm of the catalog runs (bcast
+and allreduce, the ones it has a CVAR for), forced one at a time at one
+message size on a few layouts, before a long run meets a broken one:
+
+```sh
+bin/algsweep --op bcast,allreduce --catalog $MPICH_SRC/src/mpi/coll/coll_algorithms.txt \
+    --site aurora --nodes 2 --ppn 96 --out sweep.json
+```
+
+Each algorithm and layout comes out `ok`, `error` (MPICH's message, e.g. a
+restriction that does not hold), `crash` or `hang` (no reply in
+`--timeout`, 60 s). `sweep.json` lists per op the algorithms that crashed
+or hung (`exclude`, for `--exclude-algs`) and those that failed on every
+layout (`unavailable`: not built in, or restricted away). `--m` is the size (16 KiB), `--layouts NxPPN,...` the
+layouts (default 1x2, 1xPPN, 2x1, 2x2, 2xPPN and the whole allocation),
+`--algs` limits the algorithms, `--mem device` uses device buffers, and
+`--server` another mpisrv.
+
 ## 6. Build models (`bin/collmodel`)
 
 ### 6.1 All algorithms of a collective (v2)
@@ -586,6 +604,14 @@ bin/colltree s1.model --out tuning.json        # circ_graph leaves carry the the
   `MPIR_CVAR_CIRC_GRAPH_CHUNK_SIZE` (default 128K), so set the cell to the
   cap you want measured (`--env MPIR_CVAR_CIRC_GRAPH_CHUNK_SIZE=524288` on
   both algoparam and collmodel).
+- `--alg` (default `circ_graph`) is the algorithm and `--rule` its param
+  rule, `csel_tuner/param_<rule>.py` (default: the algorithm's name). The
+  rule adds options of its own; circ_graph's: `--rows LAYOUT:SIZES;...`
+  (default `1xP:16K,64K,4M,64M;2x1:16K,64K,4M,64M;NxP:256K,512K,1M`, with N
+  and P the allocation's nodes and ranks per node), `--qlen` (the q_len
+  values swept, default `2,4,8,16,32`; `''` for none), `--qlen-at
+  LAYOUT:SIZES;...` (default `NxP:16M,64M`), and `--pct` (the fit minimizes
+  this percentile of regret, default 98).
 - collmodel prints each map it measures at. A model with a map measures at
   it in every later run (`--model`); another `--param-map` for the same
   algorithm is refused.
@@ -610,6 +636,7 @@ predicted regret and the algorithms used.
 | `--size-condition` | `msg_size` | the CSEL condition of size splits; `avg_msg_size` for an MPICH without `msg_size` (before pmodels/mpich#8083) |
 | `--tol` | 0.005 | allowed predicted geomean regret over the full tree; larger = smaller tree |
 | `--max-regret` | 1.5 | pruning never lets a point's predicted regret exceed this |
+| `--max-leaves` | 1024 | the size of the full tree before pruning |
 | `--node-aware` | off | also split on `num_nodes` and `ppn` (MPICH with pmodels/mpich#8048) |
 | `--features` | `comm_size,msg_size,pof2` | the conditions splits may use, any of `comm_size`, `msg_size`, `pof2`, `num_nodes`, `ppn` (e.g. a default file without node conditions) |
 | `--also MODEL` | | fit jointly with this model of another network, repeatable: every tree minimizes the regret over the points of both, each point's regret against the best algorithm of its own model. The units pair up by their tags. The positional model decides the guard's growth classes and the staleness report, and its layouts must include the other's for the swap choice, so give the one with the most layouts first |
@@ -623,6 +650,7 @@ predicted regret and the algorithms used.
 | `--stale-tol` | 1.05 | report a compositional algorithm's changed inner choice when the two are predicted more than this apart |
 | `--format` | `reserved` | `reserved`: MPICH's reserved set names, reached by its built-in dispatch; `legacy`: the `<op>-intra-auto` dispatches, `<op>-intra-main` swap choices and `name=main`, for an MPICH without the reserved names |
 | `--nested-dispatch` | off | with `--format legacy`: dispatch on restrictions with nested conditions instead of `dispatch=` (MPICH without pmodels/mpich#8048) |
+| `--buffer-swap` | off | host models only, and the file is to measure `buffer_swap`: every device-buffer call swaps to host buffers and takes the host tree (the local set `<op>-intra-<gpu_local bit>` is `buffer_swap`; legacy: `<op>-intra-main` is `{gpu_local: buffer_swap, any: call=auto}`). With a model of device buffers, colltree chooses the swap itself (below) |
 | `--param ALG.KEY=VALUE` | | override an algorithm leaf's parameter, e.g. `tree.k=4`; by default the leaves get the parameters the model recorded (the CVAR values of the measurements, model_file.md) |
 
 A compact file for MPICH's built-in default (subtrees of a few levels, no
@@ -749,6 +777,13 @@ python3 replay/replay_v1.py --algs binomial --seeds 3 --tag t && python3 replay/
 python3 replay/replay_v2.py --seeds 3 --v1 --tag t && python3 replay/replay_v2.py --report t
 python3 replay/replay_v3.py --seeds 3
 ```
+
+`--replay-nodes N` replays as on an allocation of N nodes. `--replay-alias
+NAME=REC@single|multi|hier` (repeatable) adds an algorithm NAME that
+replays the recorded REC's data and runs only on single-node layouts,
+multi-node ones, or multi-node ones with several ranks per node (`hier`),
+e.g. `release_gather=auto@single` (MPICH's default on one node), to test
+restriction sets on replay.
 
 Reports and CSVs go to `replay/results/`. Scores are against the recorded
 ground truth: model error for v1, selection regret for v2 and v3.
