@@ -51,3 +51,25 @@ def measurements(v):
 
 def curves(v):
     return {n: x.fit.curves for n, x in v.fitted().items()}
+
+
+def synthetic(*args, check=True):
+    import subprocess
+    alloc = ([] if "--nodes" in args else ["--nodes", "32"]) + ([] if "--ppn" in args else ["--ppn", "96"])
+    return subprocess.run([sys.executable, os.path.join(REPO, "bin", "collmodel"), "--synthetic", *alloc, *args],
+                          check=check, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
+
+
+def true_regret(path, seed=0, best_of=None):
+    import numpy as np
+    from csel_tuner.synthetic import synthetic_server
+    m = load(path)
+    srv = synthetic_server(m.coll, m.launch, seed)
+    algs = list(m.fitted())
+    t = lambda names, n, q: np.array([[srv.truth(a, n, q, s) for s in m.sizes] for a in names])
+    lr = []
+    for n, q in m.layouts:
+        P = np.array([m.predict(a, n, q) for a in algs])
+        best = t(best_of or algs, n, q).min(axis=0)
+        lr += list(np.log(t(algs, n, q)[np.argmin(P, axis=0), np.arange(len(m.sizes))] / best))
+    return float(np.exp(np.mean(lr)))

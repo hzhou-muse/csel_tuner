@@ -68,10 +68,9 @@ def parse_args(argv):
     g.add_argument("--sync", default="call", choices=["call", "batch"])
     g.add_argument("--timeout", type=float, default=300)
     g.add_argument("--rewarm-gap", type=float, default=0.05)
-    g = ap.add_argument_group("replay")
-    g.add_argument("--replay", action="store_true")
-    g.add_argument("--replay-nodes", type=int, metavar="N")
-    g.add_argument("--replay-alias", action="append", default=[], metavar="NAME=REC@single|multi|hier")
+    g = ap.add_argument_group("synthetic")
+    g.add_argument("--synthetic", action="store_true")
+    g.add_argument("--synthetic-cost", action="append", default=[], metavar="ALG=MODEL")
     ap.set_defaults(cvar_values=None, maps={})     # cvar_values from the server's info record, in live(); maps in run_unit
     a = ap.parse_args(argv)
     if not a.out and not a.plan:
@@ -118,16 +117,17 @@ def parse_args(argv):
         os.environ["SITE"] = a.site
         cfg = os.path.join(REPO, "launch", "config.sh")
         a.launcher = "bash -c 'source %s && launch %d %d \"$0\" \"$@\"'" % (cfg, a.nodes, a.ppn)
-    if a.replay and a.units != [("host",) + a.units[0][1:]]:
-        ap.error("--replay: the recorded data is of host buffers")
+    for x in a.synthetic_cost:
+        if "=" not in x:
+            ap.error(f"--synthetic-cost {x}: need ALG=MODEL")
+    if a.synthetic_cost and not a.synthetic:
+        ap.error("--synthetic-cost goes with --synthetic")
     if a.plan:
         return a
-    if not a.replay and not a.launcher:
-        ap.error("--site/--nodes/--ppn or --launcher is required unless --replay")
+    if not a.synthetic and not a.launcher:
+        ap.error("--site/--nodes/--ppn or --launcher is required unless --synthetic")
     if a.resume and not a.log:
         ap.error("--resume needs --log (the earlier job's journal)")
-    if a.param_map and a.replay:
-        ap.error("--param-map: the recorded data ran at the CVAR defaults")
     return a
 
 

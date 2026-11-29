@@ -242,24 +242,14 @@ def test_left_out_unexpected():
     assert [x.name for x in m.set_models(16)] == ["release_gather"]
 
 
-def have_data():
-    d = os.path.join(REPO, "replay", "data")
-    return os.path.exists(os.path.join(d, "gt.csv.gz")) and os.path.exists(os.path.join(d, "sessions.csv.gz"))
-
-
-def test_two_set_replay():
-    if not have_data():
-        print("skipped: no replay data")
-        return
+def test_two_set_synthetic():
+    from helpers import curves, load, synthetic
     with tempfile.TemporaryDirectory() as tmp:
         cat = os.path.join(tmp, "coll_algorithms.txt")
         with open(cat, "w") as f:
             f.write(CATALOG)
         model, tuning = os.path.join(tmp, "m.json"), os.path.join(tmp, "t.json")
-        subprocess.run([sys.executable, os.path.join(REPO, "bin", "collmodel"), "--replay", "--algs", "all",
-                        "--catalog", cat, "--replay-alias", "release_gather=auto@single",
-                        "--budget-node-h", "0.5", "--out", model], check=True, capture_output=True)
-        from helpers import curves, load
+        synthetic("--algs", "all", "--catalog", cat, "--budget-node-h", "0.5", "--out", model)
         d = load(model)
         # nb and smp are compositional: added later with the tuning file of their inner calls
         assert sorted(d.sets()) == [0, 16] and d.left_out() == [] and not {"nb", "smp"} & set(d.names())
@@ -281,10 +271,7 @@ def test_two_set_replay():
                                               "any": "call=bcast-intra-0"}
 
 
-def test_compositional_add_replay():
-    if not have_data():
-        print("skipped: no replay data")
-        return
+def test_compositional_add_synthetic():
     from helpers import curves, load
     with tempfile.TemporaryDirectory() as tmp:
         cat = os.path.join(tmp, "coll_algorithms.txt")
@@ -292,12 +279,11 @@ def test_compositional_add_replay():
             f.write(CATALOG)
         m1, t1, m2, t2 = (os.path.join(tmp, x) for x in ("m1.json", "t1.json", "m2.json", "t2.json"))
         run = lambda *args: subprocess.run([sys.executable, *args], check=True, capture_output=True, text=True)
-        alias = ["--replay-alias", "release_gather=auto@single", "--replay-alias", "smp=scatter_ring_allgather@hier"]
-        run(os.path.join(REPO, "bin", "collmodel"), "--replay", "--algs", "all", "--catalog", cat,
-            *alias, "--budget-node-h", "0.3", "--out", m1)
+        run(os.path.join(REPO, "bin", "collmodel"), "--synthetic", "--nodes", "32", "--ppn", "96", "--algs", "all", "--catalog", cat,
+            "--budget-node-h", "0.3", "--out", m1)
         run(os.path.join(REPO, "bin", "colltree"), m1, "--out", t1)
-        run(os.path.join(REPO, "bin", "collmodel"), "--replay", "--model", m1, "--algs", "smp", "--catalog",
-            cat, *alias, "--inner-selection", t1, "--out", m2)
+        run(os.path.join(REPO, "bin", "collmodel"), "--synthetic", "--nodes", "32", "--ppn", "96", "--model", m1, "--algs", "smp", "--catalog",
+            cat, "--inner-selection", t1, "--out", m2)
         d = load(m2)
         assert sorted(d.sets()) == [0, 8, 16] and all(n > 1 and q > 1 for n, q in d.sets()[8])
         assert curves(d)["smp"] and set(curves(d)["smp"]) <= set(d.sets()[8])
@@ -311,8 +297,8 @@ def test_compositional_add_replay():
         assert "MPIR_Bcast_intra_smp" in json.dumps(t["name=bcast-intra-8"])
         # a compositional algorithm needs the file of its inner calls when live; a second run with
         # another file replaces its curves
-        r = run(os.path.join(REPO, "bin", "collmodel"), "--replay", "--model", m2, "--algs", "smp",
-                "--catalog", cat, *alias, "--inner-selection", t2, "--anchors", "0",
+        r = run(os.path.join(REPO, "bin", "collmodel"), "--synthetic", "--nodes", "32", "--ppn", "96", "--model", m2, "--algs", "smp",
+                "--catalog", cat, "--inner-selection", t2, "--anchors", "0",
                 "--out", os.path.join(tmp, "m3.json"))
         assert "its curves are replaced" in r.stderr
         d3 = load(os.path.join(tmp, "m3.json"))
@@ -326,8 +312,8 @@ if __name__ == "__main__":
     test_old_style_negated_restriction()
     test_infer_complementary()
     test_dispatch_and_choice()
-    test_two_set_replay()
+    test_two_set_synthetic()
     test_masks_and_fixed_point()
     test_left_out_unexpected()
-    test_compositional_add_replay()
+    test_compositional_add_synthetic()
     print("ok")

@@ -8,23 +8,12 @@ from types import SimpleNamespace
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, REPO)
 sys.path.insert(0, os.path.join(REPO, "tools"))
-COLLMODEL = os.path.join(REPO, "bin", "collmodel")
 
 from test_restrict import CATALOG  # noqa: E402
 from v6 import variant_to_v6  # noqa: E402
-from helpers import load  # noqa: E402
+from helpers import load, synthetic as run  # noqa: E402
 
 ALGS = "binomial,scatter_ring_allgather,tree"
-
-
-def have_data():
-    d = os.path.join(REPO, "replay", "data")
-    return os.path.exists(os.path.join(d, "gt.csv.gz")) and os.path.exists(os.path.join(d, "sessions.csv.gz"))
-
-
-def run(*args, check=True):
-    return subprocess.run([sys.executable, COLLMODEL, "--replay", *args], check=check,
-                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
 
 
 def unit(path):
@@ -58,9 +47,6 @@ def test_point_set():
 
 
 def test_independent_of_fit():
-    if not have_data():
-        print("skipped: no replay data (replay/README.md)")
-        return
     with tempfile.TemporaryDirectory() as d:
         g, n = os.path.join(d, "g.json"), os.path.join(d, "n.json")
         run("--algs", ALGS, "--budget-node-h", "0.3", "--growth-anchors", "--out", g)
@@ -75,18 +61,14 @@ def test_independent_of_fit():
 
 
 def test_restrictions_and_top_up():
-    if not have_data():
-        print("skipped: no replay data")
-        return
     with tempfile.TemporaryDirectory() as d:
         cat = os.path.join(d, "coll_algorithms.txt")
         with open(cat, "w") as f:
             f.write(CATALOG)
         m0, m1, m2 = (os.path.join(d, x) for x in ("m0.json", "m1.json", "m2.json"))
-        alias = ["--replay-alias", "release_gather=auto@single"]
-        run("--algs", "all", "--catalog", cat, *alias, "--budget-node-h", "0.3", "--out", m0)
+        run("--algs", "all", "--catalog", cat, "--budget-node-h", "0.3", "--out", m0)
         assert not growth(unit(m0))
-        run("--model", m0, "--growth-anchors", *alias, "--anchors", "0", "--out", m1)
+        run("--model", m0, "--growth-anchors", "--anchors", "0", "--out", m1)
         u = unit(m1)
         rg = {(r["N"], r["ppn"]) for r in growth(u) if r["alg"] == "release_gather"}
         assert rg == {(1, 8), (1, 96)}
@@ -94,15 +76,12 @@ def test_restrictions_and_top_up():
         assert rec["stop"] == "done" and u["runs"][-1]["complete"]
         assert {s["why"] for s in rec["skipped"] if s["alg"] == "release_gather"} == {"restriction"}
         assert unit(m0)["fit"] == u["fit"]
-        run("--model", m1, "--growth-anchors", *alias, "--anchors", "0", "--out", m2)
+        run("--model", m1, "--growth-anchors", "--anchors", "0", "--out", m2)
         rec2 = unit(m2)["runs"][-1]["growth_anchors"]
         assert rec2["points"] == 0 and len(growth(unit(m2))) == len(growth(u))
 
 
 def test_resume():
-    if not have_data():
-        print("skipped: no replay data")
-        return
     with tempfile.TemporaryDirectory() as d:
         full, part, log = (os.path.join(d, x) for x in ("full.json", "part.json", "j.log"))
         run("--algs", ALGS, "--budget-node-h", "0.3", "--growth-anchors", "--out", full, "--log", log)
@@ -133,15 +112,13 @@ def test_growth_classes_synthetic():
     assert fit_exponent([(2, 1, 1024, 1.0), (2, 2, 1024, 2.0)]) is None     # too few layouts
 
 
-def test_guard_on_replay():
-    if not have_data():
-        print("skipped: no replay data")
-        return
+def test_guard_on_synthetic():
     from csel_tuner.growth import classes
     from csel_tuner.tree import json_choice
     with tempfile.TemporaryDirectory() as d:
         m = os.path.join(d, "m.json")
         run("--algs", "binomial,scatter_ring_allgather,circ_graph", "--budget-node-h", "0.3", "--growth-anchors",
+            "--synthetic-cost", "binomial=binomial", "--synthetic-cost", "scatter_ring_allgather=scatter_ring",
             "--out", m)
         cls = classes(load(m))
         assert cls["scatter_ring_allgather"]["lat"][0] == "linear" and cls["binomial"]["lat"][0] == "logarithmic"

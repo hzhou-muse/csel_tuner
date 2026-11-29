@@ -54,7 +54,7 @@ class coll_campaign:
                 return None
             ua.resume = bool(a.resume and ua.log and os.path.exists(ua.log))
             print(f"unit {tag_str(tags)}", file=sys.stderr)
-        if launch != self.kind and not a.replay:
+        if launch != self.kind and not a.synthetic:
             # one server per launch kind: the launch's environment for --site (launch/config.sh)
             if self.shared and self.shared.get("srv"):
                 self.shared["srv"].close(wait=30)
