@@ -14,7 +14,6 @@ released tuning file, see [csel_campaign.md](csel_campaign.md).
   it must have the JSON collective selection (CSEL) of current main.
 - **Python ≥ 3.6 with numpy** where the driver runs, i.e. on the node that
   calls `mpiexec` (for a batch job, its first compute node). Nothing else.
-- **pandas**, only for the replay scripts and tests (`replay/`, `tests/`).
 
 ## 2. Repository layout
 
@@ -26,8 +25,7 @@ released tuning file, see [csel_campaign.md](csel_campaign.md).
 | `csel_tuner/` | the Python package (interpolation, server driver, builders) |
 | `server/` | the benchmark server (`mpisrv.def`, `macros/*.def`, `colls/*.def` with one file per measured operation, `gpu.c`) and its Makefile |
 | `launch/` | `config.sh` (launch function) and `sites/<site>.sh` (node topology, MPICH path) |
-| `replay/` | replay of recorded measurements, for developing the builders (no data shipped) |
-| `groundtruth/` | batch-mode tools: dense ground-truth plans, a runner, checks |
+| `groundtruth/` | batch-mode tools: plan sets for checks and validation, a runner, result checks |
 | `tests/` | quick checks |
 
 ## 3. Build the server
@@ -433,7 +431,7 @@ Also `--log`, `--resume`, `--deadline` (§6.5) and
 | `--growth-n`, `--growth-ppn`, `--growth-sizes` | powers of two; 1, 2^⌊log2 √ppn_max⌋, ppn_max; 1k,4k,16k, max/16, max/4 | the anchors' node counts, ranks per node and sizes |
 | `--growth-max-s` | `--timeout` / 2 | leave out an anchor whose request is predicted to take longer, and the larger points after one left out or timed out (§6.2) |
 | `--budget-h` | none | per unit: stop after this many wall-clock hours, all jobs |
-| `--budget-node-h` | none | per unit, in node-hours (deprecated: `--budget-h`; replay experiments use it) |
+| `--budget-node-h` | none | per unit, in node-hours (deprecated: `--budget-h`; synthetic runs use it) |
 | `--prune` | 2.0 | v2: skip sizes predicted this much slower than the best; 0 = off |
 | `--batches` | 5 | timed batches per request |
 | `--sync` | `call` | `call`: a barrier before each call; `batch`: back to back |
@@ -764,49 +762,50 @@ with the output loaded. Inner calls into another collective (`nb` into
 `ibcast`, allreduce `smp` into reduce and bcast) are checked when that
 collective's tree is in the same output.
 
-## 8. Replay (development)
+## 8. Synthetic runs (testing)
 
-The builders can run against recorded measurements instead of a cluster.
-No data is shipped: record a dense grid of your system with the batch-mode
-tools (§9) and convert it with `replay/make_data.py`; `replay/README.md`
-has the steps. Then:
+`--synthetic` answers every request from made-up cost curves instead of
+a server, so the tool's logic (sampling, restriction sets, compositional
+algorithms, adding to a model, growth, resume, budgets) runs without a
+cluster or MPICH. The numbers say nothing about MPICH; design.md §9 has
+the cost models.
 
 ```sh
-bin/collmodel --replay --algs binomial,scatter_ring_allgather,circ_graph --out m.model
-python3 replay/replay_v1.py --algs binomial --seeds 3 --tag t && python3 replay/replay_v1.py --report t
-python3 replay/replay_v2.py --seeds 3 --v1 --tag t && python3 replay/replay_v2.py --report t
-python3 replay/replay_v3.py --seeds 3
+bin/collmodel --synthetic --algs binomial,tree,circ_graph --budget-node-h 0.3 --out m.model
+bin/collmodel --synthetic --nodes 32 --ppn 96 --algs all --catalog coll_algorithms.txt --out m.model
+bin/collmodel --synthetic --model m.model --layouts 16x8 --nodes 16 --ppn 96 --out m16.model
 ```
 
-`--replay-nodes N` replays as on an allocation of N nodes. `--replay-alias
-NAME=REC@single|multi|hier` (repeatable) adds an algorithm NAME that
-replays the recorded REC's data and runs only on single-node layouts,
-multi-node ones, or multi-node ones with several ranks per node (`hier`),
-e.g. `release_gather=auto@single` (MPICH's default on one node), to test
-restriction sets on replay.
+| Option | Default | Meaning |
+|---|---|---|
+| `--synthetic` | off | answer from synthetic data; no `--site` or `--launcher` |
+| `--nodes`, `--ppn` | 8, 32 | the allocation: its layouts as in a live run |
+| `--max-m` | 64 MB | the largest size of the grid |
+| `--seed` | 0 | every algorithm's cost model, constants and noise, and every reply's noise |
+| `--synthetic-cost ALG=MODEL` | drawn | give ALG this cost model (repeatable): `binomial`, `scatter_doubling`, `scatter_ring`, `pipelined` |
 
-Reports and CSVs go to `replay/results/`. Scores are against the recorded
-ground truth: model error for v1, selection regret for v2 and v3.
+Any `--op`, `--launch`/`--mem` and `--param-map` work. With `--catalog`,
+an algorithm restricted by `pof2`, `hierarchical` or
+`MPIDI_CH4_release_gather` fails the precheck where the restriction does
+not hold; other restrictions hold everywhere. Compositional algorithms
+need no `--inner-selection`.
 
 ## 9. Ground truth and checks (batch mode)
 
-`groundtruth/` runs fixed lists of requests without a driver, for dense
-reference data or for checking a system:
+`groundtruth/` runs fixed lists of requests (plan sets) without a driver,
+to check a system and to validate a tuning file. `gen_plans.py` writes a
+set, `run_set.sh` runs it within a budget in seconds (resumable), and
+`check_r.py` checks a result directory (completeness, errors, data checks,
+placement):
 
 ```sh
-python3 groundtruth/gen_plans.py --set B --out plans/setB --nodes 32 --ppn 96
-SITE=aurora groundtruth/run_set.sh plans/setB results/setB 10000     # budget in seconds; resumable
-python3 groundtruth/check_r.py plans/setB results/setB               # completeness, errors, data checks, placement
+SITE=aurora groundtruth/run_set.sh plans/validate/truth results/validate/truth 1800
+python3 groundtruth/check_r.py plans/validate/truth results/validate/truth     # ends with ALL CHECKS PASSED
 ```
 
-`gen_plans.py --help` lists the sets: a quick debug set, set A (coarse
-grid, noise, interference), set B (dense grid), set R (non-power-of-two
-sweeps), and the 2-node checks of rank placement (Ndebug) and idle modes
-(Idebug). Each launch line in `launches.txt` names its algorithm and idle
-mode (`MODE[:IDLE_NS[:SPINUP_US]]`).
-
-Two sets check a live build and a tuning file, scored by
-`groundtruth/score_live.py`:
+Each launch line in `launches.txt` names its algorithm and idle mode
+(`MODE[:IDLE_NS[:SPINUP_US]]`). Two sets check a live build and a tuning
+file, scored by `groundtruth/score_live.py`:
 
 ```sh
 # the per-request algorithm switch: per request vs. per launch, every algorithm
@@ -877,10 +876,10 @@ smp's inner calls follow it.
 ```sh
 python3 tests/test_interp.py     # numpy only
 python3 tests/test_tree.py       # numpy only
-python3 tests/test_replay.py     # replay end to end; needs pandas and replay data, else skipped
-python3 tests/test_resume.py     # a cut journal resumes to the same model; same needs
-python3 tests/test_restrict.py   # catalog, precheck, sets, dispatch; the builds with sets need replay data
-python3 tests/test_extend.py     # adding an algorithm and layouts to a model, resume; needs replay data
+python3 tests/test_synthetic.py  # a synthetic run end to end: model file, refit, colltree
+python3 tests/test_resume.py     # a cut journal resumes to the same model
+python3 tests/test_restrict.py   # catalog, precheck, sets, dispatch, builds with sets
+python3 tests/test_extend.py     # adding an algorithm and layouts to a model, resume
 python3 tests/test_growth_anchors.py  # growth anchors (point set, fit unchanged, top-up, resume), growth classes, guard
 python3 tests/test_growth_guard.py    # growth anchors: points predicted too costly left out, timeouts recorded, not retried
 python3 tests/test_grow.py           # a model grown over job sizes (layouts beyond the model, stages, anchors beyond it, guard auto)
@@ -891,7 +890,7 @@ python3 tests/test_stages.py     # algorithm stages from inner calls; disabled a
 python3 tests/test_coll_algo.py  # coll_algo keys (theta, param map, inner, auto), restrictions, a tree's default restrictions
 python3 tests/test_algo_model.py  # algo_model: data and fit apart, refit from measurements, merge of a later block, left_out
 python3 tests/test_collection.py  # colltree over several collectives and variants, --colls, --with, staleness
-python3 tests/test_params.py     # param maps: rule modules, version check, parameter files, algoparam --refit (--launch), colltree leaves
+python3 tests/test_params.py     # param maps: rule modules, version check, parameter files, a synthetic run with a map, algoparam --refit (--launch), colltree leaves
 python3 tests/test_param_circ_graph.py  # the circ_graph rule: its output pinned for its version, the calibration fit
 python3 tests/test_include.py    # include: relative paths, nesting, cycles, sha256, merges and their report, save, --model, --merge
 python3 tests/test_convert.py    # tools/convert_legacy.py (JSON) and convert_v6.py (collmodel/6) to collmodel/7, the same colltree output

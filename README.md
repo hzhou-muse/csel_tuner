@@ -23,8 +23,8 @@ measurements (docs/design.md, section 12).
 
 Status: every intra-communicator collective (blocking and nonblocking, in
 place where MPI allows, host and device buffers) is measured into one model
-file of units and written as one tuning file. Tested on replays of recorded
-measurements and in local functional runs; validated live on a large system
+file of units and written as one tuning file. Tested on synthetic runs
+(made-up cost curves) and in local functional runs; validated live on a large system
 for MPI_Bcast and MPI_Allreduce.
 
 ## Quick start
@@ -46,12 +46,11 @@ export MPIR_CVAR_COLL_SELECTION_JSON_FILE=$PWD/bcast_tuning.json
 ```
 
 To try it without a cluster, run on fake nodes on one machine
-(`launch/sites/local.sh`; the timings mean nothing), or replay recorded
-measurements of your own system (`replay/README.md`).
+(`launch/sites/local.sh`; the timings mean nothing), or with
+`collmodel --synthetic` (made-up cost curves, no MPI; docs/usage.md §8).
 
 Requirements: MPICH (ch4; main for per-request algorithm switching, the
-JSON selection and `msg_size`), Python ≥ 3.6 with numpy; pandas only for
-replay and tests. docs/usage.md §6.7 walks through a whole collection in
+JSON selection and `msg_size`), Python ≥ 3.6 with numpy. docs/usage.md §6.7 walks through a whole collection in
 stages.
 
 ## Documentation
@@ -61,14 +60,14 @@ stages.
   which uses each artifact, and a worked example from a new system to a
   released tuning file.
 - [docs/usage.md](docs/usage.md): building, site configuration, running,
-  options, loading the tuning file, replay, troubleshooting.
+  options, loading the tuning file, synthetic runs, troubleshooting.
 - [skills/csel-tuner-batch](skills/csel-tuner-batch/SKILL.md): batch
   strategies, a guide written as a Claude Code skill: which algorithms,
   layouts and collectives to measure in which jobs, and how to package that
   as a handoff kit (job script and operator plan templates). Copy or link
   the directory into `~/.claude/skills/` to use it as a skill.
 - [docs/design.md](docs/design.md): the server and its measurement method,
-  the three builders, file formats, evaluation by replay, and the lessons
+  the three builders, file formats, synthetic runs, and the lessons
   from measurements behind the design.
 - [docs/model_file.md](docs/model_file.md): the model file format
   (collmodel/7 text and collparam/1; converters for the older formats).
@@ -76,17 +75,17 @@ stages.
 ## Layout
 
 ```
-bin/          collmodel, colltree
+bin/          collmodel, colltree, algoparam, algsweep
 csel_tuner/   Python package, top down: campaign (a collmodel invocation), run_unit (one unit's run:
               journal, transport, strategies), variant (one collective under one variant), algo_model
               (one algorithm's data and fit: algo_model, algo_param_model), coll_algo (algorithm identity, catalog), algo_params
               (param maps), model_file (the file); builders single (v1), multi (v2), tree (v3),
-              server driver, interp, restriction kinds and input variants (kinds), restrict, stages
+              server driver, synthetic (a stand-in server for tests), interp, restriction kinds and
+              input variants (kinds), restrict, stages
 tools/        converters of older model files (convert_v6, convert_legacy)
 server/       mpisrv.def, macros/*.def, colls/*.def (benchmark server, MyDef; generates mpisrv.c), gpu.c, Makefile
 launch/       config.sh, sites/*.sh
-replay/       replay of recorded measurements: converter, scripts
-groundtruth/  batch-mode plans, runner, checks
+groundtruth/  batch-mode plan sets (checks, validation), runner, result checks
 docs/         csel_campaign.md, design.md, usage.md, model_file.md
 skills/       csel-tuner-batch: batch strategies and kit templates, as a Claude Code skill
 tests/        quick checks
