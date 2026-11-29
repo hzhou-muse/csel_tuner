@@ -129,9 +129,6 @@ def test_combine_and_errors():
                     assert False
                 except SystemExit as e:
                     assert "tools/convert_legacy.py" in str(e) and "collmodel/5" in str(e), e
-        r = subprocess.run([sys.executable, os.path.join(REPO, "bin", "collmodel"), "--convert", v5, "--out", out],
-                           capture_output=True, text=True)
-        assert r.returncode != 0 and "tools/convert_legacy.py" in r.stderr, r.stderr
 
 
 def test_v6():

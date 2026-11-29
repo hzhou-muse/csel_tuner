@@ -55,9 +55,13 @@ def test_grow_keeps_small_layouts_and_regret():
         new = [x for x in fitted(b) if (x["alg"], x["N"], x["ppn"], x["m"]) not in old]
         assert new and all(x["N"] in (12, 16) for x in new)
         assert len(fitted(b)) - len(fitted(a)) == len(new)
+        # refit(data): the new layouts change the priors, not the curves at the measured sizes
+        idx = {m: i for i, m in enumerate(a.sizes)}
         for alg in curves(a):
             for lay in curves(a)[alg]:
-                assert np.array_equal(curves(a)[alg][lay], curves(b)[alg][lay])
+                k = sorted({idx[x["m"]] for x in fitted(a) if x["alg"] == alg and (x["N"], x["ppn"]) == lay
+                            and x["m"] in idx})
+                assert np.allclose(curves(a)[alg][lay][k], curves(b)[alg][lay][k])
         run("--model", m16, "--layouts", lays_of([24, 32], a), "--replay-nodes", "32", "--out", m32)
         c = load(m32)
         assert max(n for n, _ in c.measured_layouts()) == 32
