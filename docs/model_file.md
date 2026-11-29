@@ -51,7 +51,7 @@ include base.model sha256=5e8f...          # another model file's variants (belo
       curve 2x4 2.181421 2.190931 ...
     @data                                  # the data (algo_data)
       meas 2 4 1 4406.8 0 - 269.7395 269.521 272.277
-      pre 1 2 1 0
+      precheck 1 2 1 0
   @algo circ_graph map=circ_graph@9c1e0b7d4a2f6e13
     info {...}
     map {"rule":"circ_graph","version":1,"consts":{...},"hash":"9c1e0b7d4a2f6e13","fit":{...}}
@@ -86,7 +86,7 @@ include base.model sha256=5e8f...          # another model file's variants (belo
 
 | Line | Syntax | Meaning |
 |---|---|---|
-| header | `collmodel/7 created=<time>` (or `collparam/1 ...`) | the first non-comment line: the format and the UTC time the file was written (ISO 8601); the writer adds comment lines naming the columns of `meas` and `pre` |
+| header | `collmodel/7 created=<time>` (or `collparam/1 ...`) | the first non-comment line: the format and the UTC time the file was written (ISO 8601); the writer adds comment lines naming the columns of `meas` and `precheck` |
 | `include` | `include PATH [sha256=HEX]` | the variants of another file of the same header; only before the first block |
 | tree | `---- tree HASH ----` ... `---- end` | a tuning file, byte for byte: the inner selection of compositional algorithms, or the tree of an auto algorithm. HASH is the first 16 hex digits of its sha256; the reader checks it, so a hand edit cannot detach the algorithms that name it. Between blocks, once per file |
 
@@ -164,7 +164,7 @@ An `@algo` line starts an algorithm's section; the lines up to the next
 algorithm's model (design.md §15): the identity lines (`info`, a selection file's
 `map`) right after `@algo`, then an `@fit` line and the fit's lines (`grid`,
 `penalty`, `curve`; a parameter file's `map`), and an `@data` line and the
-measurements (`params`, `meas`, `pre`). `@fit` and `@data` come in either
+measurements (`params`, `meas`, `precheck`). `@fit` and `@data` come in either
 order, each at most once, and either may be missing: an algorithm with
 curves but without data selects as one with both, but cannot be refit,
 extended or merged with new measurements; one with data but no fit has no
@@ -183,7 +183,7 @@ outside its part is an error.
 | `penalty` | `penalty intra\|inter A ...` or `penalty intra\|inter -` | the non-power-of-two penalty a(m) of its layout model, one value per grid size, for single-node (`intra`) or multi-node (`inter`) layouts; `-`: nothing fitted for that class (below) |
 | `curve` | `curve NxPPN V ...` | log2 of the time in µs at every grid size, at one layout where it was sampled: measured sizes exactly, the others interpolated or, where pruned, the cross-layout prediction corrected by the measured residuals |
 | `meas` | `meas N PPN M WALL JOB FLAGS [P ...] T ...` | one measurement (columns below) |
-| `pre` | `pre N PPN OK JOB [MSG]` | one precheck: whether the forced algorithm ran at the layout (`OK` 1 or 0), the job, and MPICH's error message (the rest of the line) when it did not |
+| `precheck` | `precheck N PPN OK JOB [MSG]` | one precheck: whether the forced algorithm ran at the layout (`OK` 1 or 0), the job, and MPICH's error message (the rest of the line) when it did not |
 
 The reader checks that an `@algo` key is the one its lines give (an edited
 `map` line, for one, no longer matches its hash).

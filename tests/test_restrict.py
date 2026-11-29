@@ -215,12 +215,12 @@ def test_masks_and_fixed_point():
     for x in algs:
         m.model(coll_algo(x))
     for lay in layouts:
-        named(m, "binomial").data.add_pre(0, lay[0], lay[1], True)
-        named(m, "release_gather").data.add_pre(0, lay[0], lay[1], lay[0] == 1)
+        named(m, "binomial").data.add_precheck(0, lay[0], lay[1], True)
+        named(m, "release_gather").data.add_precheck(0, lay[0], lay[1], lay[0] == 1)
     m.update_masks(algs)
     assert m.masks == {(1, 4): 16, (2, 1): 0, (2, 4): 0, (4, 2): 0}
     for lay in layouts:
-        named(m, "smp").data.add_pre(1, lay[0], lay[1], lay[0] > 1 and lay[1] > 1)
+        named(m, "smp").data.add_precheck(1, lay[0], lay[1], lay[0] > 1 and lay[1] > 1)
     m.update_masks(algs)
     assert m.masks == {(1, 4): 16, (2, 1): 0, (2, 4): 8, (4, 2): 8}
     assert m.sets() == {0: layouts, 8: [(2, 4), (4, 2)], 16: [(1, 4)]}
@@ -243,9 +243,9 @@ def test_left_out_unexpected():
     rg = {"restrictions": ["MPIDI_CH4_release_gather"]}
     m = variant("bcast", layouts, {}, bits, algorithms={"binomial": {}, "release_gather": rg, "rg2": rg})
     for lay in layouts:
-        named(m, "binomial").data.add_pre(0, lay[0], lay[1], True)
-        named(m, "release_gather").data.add_pre(0, lay[0], lay[1], lay[0] == 1)
-        named(m, "rg2").data.add_pre(0, lay[0], lay[1], False)
+        named(m, "binomial").data.add_precheck(0, lay[0], lay[1], True)
+        named(m, "release_gather").data.add_precheck(0, lay[0], lay[1], lay[0] == 1)
+        named(m, "rg2").data.add_precheck(0, lay[0], lay[1], False)
         for name in ("release_gather", "rg2"):
             named(m, name).fit = algo_fit([1, 2], {(1, 4): np.zeros(2)})
     notes = m.update_masks([x.algo for x in m.models.values()])

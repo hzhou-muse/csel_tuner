@@ -181,7 +181,7 @@ class coll_unit:
         alg = req_alg(req, self.a.op)
         n, q = req["p"] // req["ppn"], req["ppn"]
         if req.get("probe"):
-            self.model_of(alg).data.add_pre(jid, n, q, rep["status"] == "ok", rep.get("msg", ""))
+            self.model_of(alg).data.add_precheck(jid, n, q, rep["status"] == "ok", rep.get("msg", ""))
         elif rep.get("status") == "ok":
             self.model_of(alg).data.add_meas(jid, n, q, req["m"], rep["t_us"], rep["wall_us"],
                                              anchor=req.get("tag") == "anchor", growth=req.get("tag") == "growth")
@@ -1304,7 +1304,7 @@ def growth_anchors(a, model, measure, inner_hash, stop_check, on_layout, cost, a
                 if x.name not in left_out and not m.prechecked(x.name, lay) and (not x.inner or inner_hash):
                     probe(lay[0], lay[1], x.name)
             m.anchor_mask(lay, cat)
-    feas = m.feasible() if m.records("pre") else None
+    feas = m.feasible() if m.records("precheck") else None
     over_limit = getattr(a, "over_limit", None)
     n_over = 0
     have = {(y.name, r["N"], r["ppn"], r["m"]) for y, r in m.records() if r.get("growth")}

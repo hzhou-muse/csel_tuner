@@ -190,7 +190,7 @@ def dumps(variants, includes=(), header=SELECT, created=None):
     out = ["%s created=%s" % (header, created),
            "# meas: N ppn m wall_us job flags(a: drift anchor, g: growth anchor)%s t_us..."
            % (" params..." if header == PARAM else ""),
-           "# pre: N ppn ok job msg"]
+           "# precheck: N ppn ok job msg"]
     for inc in includes:
         out.append(" ".join(["include", _path_word(inc["path"])]
                             + (["sha256=" + _sha(inc["sha256"])] if inc.get("sha256") else [])))
@@ -294,17 +294,17 @@ def _fit_lines(x, grid, param):
 
 
 def _data_lines(x, param):
-    """The @data lines (algo_data): params, meas, pre."""
+    """The @data lines (algo_data): params, meas, precheck."""
     out = []
     names = sorted({k for r in x.data.meas for k in (r.get("params") or {})}) if param else []
     if names:
         out.append(" ".join(["params"] + [_name(n, "parameter") for n in names]))
     for r in x.data.meas:
         out.append(_meas_line(r, names))
-    for r in x.data.pre:
+    for r in x.data.precheck:
         if "\n" in r["msg"]:
             raise ValueError("precheck message %r: one line in a model file" % r["msg"])
-        out.append(("pre %d %d %d %d %s" % (r["N"], r["ppn"], 1 if r["ok"] else 0, r["job"], r["msg"])).rstrip())
+        out.append(("precheck %d %d %d %d %s" % (r["N"], r["ppn"], 1 if r["ok"] else 0, r["job"], r["msg"])).rstrip())
     return out
 
 
@@ -489,7 +489,7 @@ def _block(lines, s, e, cls, trees, path):
                 if algo is not None:
                     _finish_algo(v, algo, grid, trees, fail)
                 algo = {"head": rest, "section": None, "seen": set(), "info": {}, "map": None, "fit_map": None,
-                        "params": [], "meas": [], "pre": [], "curves": {}, "penalty": {}, "grid": None}
+                        "params": [], "meas": [], "precheck": [], "curves": {}, "penalty": {}, "grid": None}
             elif algo is None:
                 if key == "layouts":
                     v.layouts = sorted(tuple(_parse_lay(x)) for x in f)
@@ -534,7 +534,7 @@ def _block(lines, s, e, cls, trees, path):
 _FLAGS = re.compile(r"^(a?)(g?)$")
 
 
-_SECTIONS = {None: ("info", "map"), "@fit": ("grid", "penalty", "curve", "map"), "@data": ("params", "meas", "pre")}
+_SECTIONS = {None: ("info", "map"), "@fit": ("grid", "penalty", "curve", "map"), "@data": ("params", "meas", "precheck")}
 
 
 def _algo_line(a, key, rest, f, fail):
@@ -581,11 +581,11 @@ def _algo_line(a, key, rest, f, fail):
         if fl.group(2):
             r["growth"] = True
         a["meas"].append(r)
-    elif key == "pre":
+    elif key == "precheck":
         parts = rest.split(None, 4)
         if len(parts) < 4 or parts[2] not in ("0", "1"):
-            fail("pre needs N ppn ok(0/1) job [msg]")
-        a["pre"].append({"N": int(parts[0]), "ppn": int(parts[1]), "ok": parts[2] == "1",
+            fail("precheck needs N ppn ok(0/1) job [msg]")
+        a["precheck"].append({"N": int(parts[0]), "ppn": int(parts[1]), "ok": parts[2] == "1",
                          "msg": parts[4] if len(parts) > 4 else "", "job": int(parts[3])})
 
 
@@ -644,9 +644,9 @@ def _finish_algo(v, a, grid, trees, fail):
     if not isinstance(v, param_variant) and algo.key() != " ".join(words):
         fail("@algo %s: its key is %r (edited?)" % (want, algo.key()))
     x = v.model(algo)
-    if x.data.meas or x.data.pre:
+    if x.data.meas or x.data.precheck:
         fail("@algo %s twice in a block" % want)
-    x.data.meas, x.data.pre = a["meas"], a["pre"]
+    x.data.meas, x.data.precheck = a["meas"], a["precheck"]
     if stale is not None:
         x.stale_map = stale
     if isinstance(v, param_variant):

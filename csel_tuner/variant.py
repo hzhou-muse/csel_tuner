@@ -90,7 +90,7 @@ class coll_variant:
         return len(self.jobs) - 1
 
     def records(self, kind="meas"):
-        """Every model's records of a kind ("meas" or "pre"), each with its model: [(model, rec)]."""
+        """Every model's records of a kind ("meas" or "precheck"), each with its model: [(model, rec)]."""
         return [(x, r) for x in self.models.values() for r in getattr(x.data, kind)]
 
     # ---- frame -----------------------------------------------------------
@@ -170,7 +170,7 @@ class select_variant(coll_variant):
         """coll_variant.merge, then the masks from the merged prechecks (later's where none)."""
         super().merge(later)
         self.masks.update(later.masks)
-        if any(x.data.pre for x in self.models.values()):
+        if any(x.data.precheck for x in self.models.values()):
             self.update_masks([x.algo for x in self.models.values()])
 
     def fitted(self):
@@ -195,7 +195,7 @@ class select_variant(coll_variant):
             curves = {}
             for x in xs:
                 curves.update(x.fit.curves)
-            data = algo_data([r for x in xs for r in x.data.meas], [r for x in xs for r in x.data.pre])
+            data = algo_data([r for x in xs for r in x.data.meas], [r for x in xs for r in x.data.precheck])
             have = self._views[name] = (sig, algo_model(xs[-1].algo, data, algo_fit(xs[-1].fit.sizes, curves)))
         return have[1]
 
