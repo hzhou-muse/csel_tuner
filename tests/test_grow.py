@@ -9,20 +9,12 @@ import numpy as np
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, REPO)
 sys.path.insert(0, os.path.join(REPO, "tests"))
-COLLMODEL = os.path.join(REPO, "bin", "collmodel")
 COLLTREE = os.path.join(REPO, "bin", "colltree")
 ALGS = "binomial,scatter_ring_allgather,tree,circ_graph"
-ALIAS = ["--replay-alias", "release_gather=auto@single", "--replay-alias", "smp=scatter_ring_allgather@hier"]
 
-from helpers import curves, load, measurements, variant  # noqa: E402
-from test_extend import have_data, true_regret  # noqa: E402
+from helpers import curves, load, measurements, synthetic as run, true_regret, variant  # noqa: E402
 from test_growth_anchors import load_collmodel  # noqa: E402
 from test_restrict import CATALOG  # noqa: E402
-
-
-def run(*args, check=True):
-    return subprocess.run([sys.executable, COLLMODEL, "--replay", *args], check=check,
-                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
 
 
 def tree(*args):
@@ -39,15 +31,12 @@ def fitted(m):
 
 
 def test_grow_keeps_small_layouts_and_regret():
-    if not have_data():
-        print("skipped: no replay data")
-        return
     with tempfile.TemporaryDirectory() as d:
         m8, m16, m32, once = (os.path.join(d, x + ".json") for x in ("m8", "m16", "m32", "once"))
-        run("--algs", ALGS, "--replay-nodes", "8", "--out", m8)
+        run("--algs", ALGS, "--nodes", "8", "--out", m8)
         a = load(m8)
         assert max(n for n, _ in a.layouts) == 8 and a.domain["N"][1] == 8
-        r = run("--model", m8, "--layouts", lays_of([12, 16], a), "--replay-nodes", "16", "--out", m16)
+        r = run("--model", m8, "--layouts", lays_of([12, 16], a), "--nodes", "16", "--out", m16)
         b = load(m16)
         assert max(n for n, _ in b.layouts) == 16 and b.domain["N"][1] == 16
         assert b.runs[-1]["anchors"]["points"] > 0 and "--layouts" not in r.stderr
@@ -62,7 +51,7 @@ def test_grow_keeps_small_layouts_and_regret():
                 k = sorted({idx[x["m"]] for x in fitted(a) if x["alg"] == alg and (x["N"], x["ppn"]) == lay
                             and x["m"] in idx})
                 assert np.allclose(curves(a)[alg][lay][k], curves(b)[alg][lay][k])
-        run("--model", m16, "--layouts", lays_of([24, 32], a), "--replay-nodes", "32", "--out", m32)
+        run("--model", m16, "--layouts", lays_of([24, 32], a), "--nodes", "32", "--out", m32)
         c = load(m32)
         assert max(n for n, _ in c.measured_layouts()) == 32
         run("--algs", ALGS, "--out", once)
@@ -75,50 +64,44 @@ def test_grow_keeps_small_layouts_and_regret():
 
 
 def test_allocation_checks():
-    if not have_data():
-        print("skipped: no replay data")
-        return
     with tempfile.TemporaryDirectory() as d:
         m8, m16 = (os.path.join(d, x + ".json") for x in ("m8", "m16"))
-        run("--algs", "binomial,tree", "--replay-nodes", "8", "--budget-node-h", "0.1", "--out", m8)
-        r = run("--model", m8, "--layouts", "32x8", "--replay-nodes", "16", "--out", m16, check=False)
+        run("--algs", "binomial,tree", "--nodes", "8", "--budget-node-h", "0.1", "--out", m8)
+        r = run("--model", m8, "--layouts", "32x8", "--nodes", "16", "--out", m16, check=False)
         assert r.returncode and "not an allowed layout of this allocation" in r.stderr
-        run("--model", m8, "--layouts", "16x8", "--replay-nodes", "16", "--out", m16)
-        r = run("--model", m16, "--algs", "circ_graph", "--replay-nodes", "8",
+        run("--model", m8, "--layouts", "16x8", "--nodes", "16", "--out", m16)
+        r = run("--model", m16, "--algs", "circ_graph", "--nodes", "8",
                 "--out", os.path.join(d, "x.json"), check=False)
         assert r.returncode and "not all in this allocation's" in r.stderr
         # cut short by the budget: a new layout where nothing was measured stays out of the model
         cut = os.path.join(d, "cut.json")
-        run("--model", m8, "--layouts", "12x8,16x8,16x16", "--replay-nodes", "16", "--budget-node-h", "0",
+        run("--model", m8, "--layouts", "12x8,16x8,16x16", "--nodes", "16", "--budget-node-h", "0",
             "--out", cut)
         assert load(cut).layouts == load(m8).layouts
 
 
 def test_stages_at_new_layouts():
-    if not have_data():
-        print("skipped: no replay data")
-        return
     with tempfile.TemporaryDirectory() as d:
         cat = os.path.join(d, "coll_algorithms.txt")
         with open(cat, "w") as f:
             f.write(CATALOG)
-        common = ["--catalog", cat, *ALIAS]
+        common = ["--catalog", cat]
         p = lambda x: os.path.join(d, x)
-        run("--algs", "all", *common, "--replay-nodes", "8", "--budget-node-h", "0.3", "--out", p("s1.json"))
+        run("--algs", "all", *common, "--nodes", "8", "--budget-node-h", "0.3", "--out", p("s1.json"))
         tree(p("s1.json"), "--out", p("t1.json"))
         run("--model", p("s1.json"), "--algs", "smp", *common, "--inner-selection", p("t1.json"),
-            "--replay-nodes", "8", "--out", p("s2.json"))
+            "--nodes", "8", "--out", p("s2.json"))
         a = load(p("s2.json"))
         lay = (16, 8)
         # stage 1 at the new layout: no compositional algorithm
         run("--model", p("s2.json"), *common, "--layouts", "16x8", "--max-stage", "1", "--inner-selection", p("t1.json"),
-            "--replay-nodes", "16", "--out", p("b1.json"))
+            "--nodes", "16", "--out", p("b1.json"))
         b = load(p("b1.json"))
         assert lay in curves(b)["binomial"] and lay not in curves(b)["smp"]
         # the compositional one, under a later tree: only there; its earlier curves stay, under their inner
         tree(p("b1.json"), "--out", p("t2.json"))
         r = run("--model", p("b1.json"), "--algs", "smp", *common, "--layouts", "16x8",
-                "--inner-selection", p("t2.json"), "--replay-nodes", "16", "--out", p("b2.json"))
+                "--inner-selection", p("t2.json"), "--nodes", "16", "--out", p("b2.json"))
         assert "its curves are replaced" not in r.stderr
         c = load(p("b2.json"))
         assert lay in curves(c)["smp"]
@@ -131,25 +114,22 @@ def test_stages_at_new_layouts():
         tree(p("b2.json"), "--out", p("t3.json"))
         assert "name=bcast-intra-0" in json.load(open(p("t3.json")))
         # without an inner selection the compositional one is left out, and says so
-        r = run("--model", p("b2.json"), *common, "--layouts", "12x8", "--replay-nodes", "16", "--out", p("b3.json"))
+        r = run("--model", p("b2.json"), *common, "--layouts", "12x8", "--nodes", "16", "--out", p("b3.json"))
         assert (12, 8) in curves(load(p("b3.json")))["binomial"] and (12, 8) not in curves(load(p("b3.json")))["smp"]
         assert "smp: compositional, not measured at --layouts without --inner-selection" in r.stderr
 
 
 def test_growth_beyond_the_model():
-    if not have_data():
-        print("skipped: no replay data")
-        return
     with tempfile.TemporaryDirectory() as d:
         cat = os.path.join(d, "coll_algorithms.txt")
         with open(cat, "w") as f:
             f.write(CATALOG)
-        common = ["--catalog", cat, *ALIAS]
+        common = ["--catalog", cat]
         m8, g, g2 = (os.path.join(d, x + ".json") for x in ("m8", "g", "g2"))
-        run("--algs", "all", *common, "--replay-nodes", "8", "--budget-node-h", "0.3", "--growth-anchors", "--out", m8)
+        run("--algs", "all", *common, "--nodes", "8", "--budget-node-h", "0.3", "--growth-anchors", "--out", m8)
         a = load(m8)
         run("--model", m8, *common, "--growth-anchors", "--growth-n", "32", "--growth-sizes", "1k,4k,16k",
-            "--replay-nodes", "32", "--out", g)
+            "--nodes", "32", "--out", g)
         b = load(g)
         assert b.layouts == a.layouts and b.measured_layouts() == a.measured_layouts()
         for alg in curves(a):
@@ -159,7 +139,7 @@ def test_growth_beyond_the_model():
         assert ("binomial", 32) in far and ("release_gather", 32) not in far     # single-node only: its precheck fails
         assert any(p["N"] == 32 for p in b.current("binomial").data.precheck)
         run("--model", g, *common, "--growth-anchors", "--growth-n", "32", "--growth-sizes", "1k,4k,16k",
-            "--replay-nodes", "32", "--out", g2)
+            "--nodes", "32", "--out", g2)
         assert load(g2).runs[-1]["growth_anchors"]["measured"] == 0
         # the guard's classes see them
         tree(g, "--out", os.path.join(d, "t.json"), "--guard-above", "auto")
@@ -169,7 +149,7 @@ def test_over_limit_points_left_out():
     cm = load_collmodel()
 
     class A:
-        growth_n, growth_ppn, growth_sizes, catalog, replay = "2,4", "1", "1k,4k", None, False
+        growth_n, growth_ppn, growth_sizes, catalog, synthetic = "2,4", "1", "1k,4k", None, False
         growth_max_s, timeout, batches = None, 300, 5
         over_limit = staticmethod(lambda p, m: m * p > 8192)
     m = variant("allgather", [(1, 2), (2, 1), (4, 1)], {"N": [1, 4], "ppn": [1, 1], "m": [1024, 4096]},

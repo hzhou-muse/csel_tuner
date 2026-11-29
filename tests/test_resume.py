@@ -1,7 +1,6 @@
 import json
 import os
 import re
-import subprocess
 import sys
 import tempfile
 
@@ -49,7 +48,7 @@ def test_journal_salvage():
             f.write(json.dumps({"time": 0.0, "job": dict(job(["a", "b", "c"]), start=0.0)}) + "\n")
             for i, (alg, m) in enumerate([("a", 4), ("b", 4), ("c", 4), ("a", 8)]):
                 f.write(json.dumps({"time": 25.0 * (i + 1), "req": req(alg, m), "rep": rep(i)}) + "\n")
-        # in order: the first miss ends the replay
+        # in order: the first miss ends the replay of the journal
         j = collmodel.Journal(path, True)
         assert j.take(req("a", 4)) == rep(0) and j.take(req("a", 16)) is None
         assert j.take(req("c", 4)) is None and j.n_cached == 1
@@ -62,14 +61,9 @@ def test_journal_salvage():
         assert abs(j.reused - 75.0) < 1e-9 and j.earlier_seconds() == 100.0
 
 
-def have_data():
-    d = os.path.join(REPO, "replay", "data")
-    return os.path.exists(os.path.join(d, "gt.csv.gz")) and os.path.exists(os.path.join(d, "sessions.csv.gz"))
-
-
 def run(*args, check=True):
-    return subprocess.run([sys.executable, COLLMODEL, "--replay", *args], check=check,
-                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
+    from helpers import synthetic
+    return synthetic(*args, check=check)
 
 
 def model(path):
@@ -81,12 +75,7 @@ def model(path):
 
 
 def test_cut_journal_resumes_to_the_same_model():
-    if not have_data():
-        print("skipped: no replay data (replay/README.md)")
-        return
-    sys.path.insert(0, os.path.join(REPO, "replay"))
-    from common import FIXED
-    algs = ",".join(FIXED[:2])
+    algs = "binomial,tree"
     with tempfile.TemporaryDirectory() as d:
         full_log, full = os.path.join(d, "full.log"), os.path.join(d, "full.json")
         run("--algs", algs, "--log", full_log, "--out", full)
@@ -105,12 +94,7 @@ def test_cut_journal_resumes_to_the_same_model():
 
 
 def test_resume_with_fewer_algorithms():
-    if not have_data():
-        print("skipped: no replay data (replay/README.md)")
-        return
-    sys.path.insert(0, os.path.join(REPO, "replay"))
-    from common import FIXED
-    algs3, algs2 = ",".join(FIXED[:3]), ",".join(FIXED[:2])
+    algs3, algs2 = "binomial,tree,circ_graph", "binomial,tree"
     with tempfile.TemporaryDirectory() as d:
         full_log = os.path.join(d, "full.log")
         run("--algs", algs3, "--log", full_log, "--out", os.path.join(d, "full.json"))
@@ -119,14 +103,14 @@ def test_resume_with_fewer_algorithms():
         with open(cut_log, "w") as f:
             f.writelines(lines[:len(lines) // 2])
         recs = [json.loads(x) for x in lines[:len(lines) // 2]]
-        kept = sum(1 for x in recs if "req" in x and collmodel.req_alg(x["req"], "bcast") != FIXED[2])
+        kept = sum(1 for x in recs if "req" in x and collmodel.req_alg(x["req"], "bcast") != "circ_graph")
         r = run("--algs", algs2, "--log", cut_log, "--out", cut, "--resume")
-        assert "dropped: " + FIXED[2] in r.stderr
+        assert "dropped: " + "circ_graph" in r.stderr
         reused = int(re.search(r"\((\d+) from the journal\)", r.stdout).group(1))
         assert 0 < reused <= kept
-        assert {x.name for x, _ in collmodel.model_file.load(cut)[0].records()} <= set(FIXED[:2])
+        assert {x.name for x, _ in collmodel.model_file.load(cut)[0].records()} <= {"binomial", "tree"}
         r = run("--algs", algs3, "--log", cut_log, "--out", cut, "--resume", check=False)
-        assert r.returncode != 0 and "adds " + FIXED[2] in r.stderr
+        assert r.returncode != 0 and "adds " + "circ_graph" in r.stderr
 
 
 if __name__ == "__main__":

@@ -231,6 +231,20 @@ def test_collmodel_maps():
                     pass
 
 
+
+def test_collmodel_synthetic_map():
+    from helpers import load, synthetic
+    with tempfile.TemporaryDirectory() as tmp:
+        g, m, log = (os.path.join(tmp, x) for x in ("maps.model", "m.model", "j.log"))
+        pm = param_map.default("bcast", "circ_graph", A=4 * K)
+        model_file.save(g, [param_unit(pm=pm, meas=False)])
+        synthetic("--algs", "binomial,circ_graph", "--param-map", g, "--nodes", "4", "--ppn", "8",
+                  "--budget-node-h", "0.02", "--log", log, "--out", m)
+        assert named(load(m), "circ_graph").algo.theta.hash == pm.hash
+        reqs = [json.loads(x)["req"] for x in open(log) if '"req"' in x]
+        cg = [r for r in reqs if r["alg"] == "circ_graph" and not r.get("probe")]
+        assert cg and all(theta_of_req(r, "bcast", pm) == pm.theta(r["p"], r["m"]) for r in cg)
+
 SIZES = [2 ** k for k in range(0, 25, 2)]
 TLAYS = [(1, 2), (1, 4), (2, 1), (2, 2), (2, 4), (4, 4)]
 

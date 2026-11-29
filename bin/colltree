@@ -26,7 +26,7 @@ SWAP, SWAP_LEAF = "buffer_swap", "MPIR_Coll_buffer_swap"
 
 # Leaf parameters (coll_algorithms.txt extra_params) come from the model, which
 # records the CVAR values the server ran with (collmodel alg_info). This table
-# is only for models recorded before that (and replay), at the MPICH CVAR
+# is only for models recorded before that (and synthetic runs), at the MPICH CVAR
 # defaults of 2026-10; --param alg.key=value overrides either.
 LEGACY_PARAMS = {"bcast": {"tree": {"tree_type": "kary", "k": 2, "is_non_blocking": True},
                     "pipelined_tree": {"tree_type": "kary", "k": 2, "is_non_blocking": True,

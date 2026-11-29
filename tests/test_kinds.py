@@ -74,7 +74,7 @@ def test_missing_inner():
         bits = ["inplace", "not_inplace", "pof2", "hierarchical", "MPIDI_CH4_release_gather"]
         m = select_variant(default_tags("bcast"), [(1, 2)], {}, bits)
         a = argparse.Namespace(catalog=cat, op="bcast", exclude_algs="", algs=["nb"], inner_selection=sel,
-                               replay=False, layouts=None, launch="host", max_stage=None,
+                               synthetic=False, layouts=None, launch="host", max_stage=None,
                                cvar_values=None, maps={}, grid=[1], inner_text=bcast_only)
         collmodel.bind_algos(a, m)
         fail = lambda *x: sys.exit("probed")

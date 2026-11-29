@@ -19,6 +19,7 @@ from .restrict import fixed_point, mem_known, plan_sets, precheck, set_name
 from .server import ServerError
 from .single import Builder, initial_layouts
 from .stages import Stages
+from .synthetic import COST_MODELS, synthetic_server
 from .variant import find, select_variant, tag_str
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -69,7 +70,7 @@ class coll_unit:
         except Terminated:
             sys.exit("terminated before the builder started; the journal keeps what was measured")
         finally:
-            if self.srv and self.shared is None:     # replay; a live server belongs to its launch kind
+            if self.srv and self.shared is None:     # else the launch kind's server, closed by the campaign
                 self.srv.close(wait=30 if self.stop != "terminated" else 5)
         return self.finish(rec)
 
@@ -87,7 +88,7 @@ class coll_unit:
         a.inner_text = open(a.inner_selection).read() if a.inner_selection else None
         self.inner_hash = file_hash(inner_text_of(a.inner_text)) if a.inner_text else None
         self.journal = journal = Journal(a.log, a.resume)
-        t = replay(a) if a.replay else live(a, self.shared)
+        t = synthetic(a) if a.synthetic else live(a, self.shared)
         send, self.make_req, probe, self.layouts, sizes, self.nodes, ppn_max, max_m, meta, self.srv = t
         for pm in a.maps.values():
             w = pm.check(a.cvar_values, is_device(a.launch))
@@ -132,13 +133,13 @@ class coll_unit:
         for j in journal.jobs:
             m.add_job(job_facts(dict(j, inner_selection=self.inner_hash)))
         self.this_job = m.add_job(job_facts(dict(job, end=None, inner_selection=self.inner_hash, **{
-            k: meta.get(k) for k in ("library", "launch", "topology_warnings", "replay") if k in meta})))
+            k: meta.get(k) for k in ("library", "launch", "topology_warnings", "synthetic") if k in meta})))
         self.measure = make_measure(journal, send, self.make_req, self.on_reply)
         self.probe = make_probe(journal, probe, self.make_req, a.probe_m, self.on_reply)
 
     def settings(self, ppn_max, max_m, meta):
         a = self.a
-        return {"start": round(self.t_start, 3), "mode": "replay" if a.replay else "live", "op": a.op,
+        return {"start": round(self.t_start, 3), "mode": "synthetic" if a.synthetic else "live", "op": a.op,
                 "algs": a.algs, "seed": a.seed, "batches": a.batches, "sync": a.sync, "prune": a.prune,
                 "nodes": self.nodes, "ppn_max": ppn_max, "max_m": max_m, "hosts": meta.get("hosts"),
                 "tool": VERSION, "compositional": a.compositional, "exclude_algs": a.exclude_algs,
@@ -160,10 +161,10 @@ class coll_unit:
                                              anchor=req.get("tag") == "anchor", growth=req.get("tag") == "growth")
 
     def clock(self):
-        return self.measure.wall_us * 1e-6 if self.a.replay else self.journal.clock(self.t_start)
+        return self.measure.wall_us * 1e-6 if self.a.synthetic else self.journal.clock(self.t_start)
 
     def cost(self):
-        if self.a.replay:
+        if self.a.synthetic:
             return self.measure.wall_us * 1e-6 * self.nodes / 3600
         return self.journal.billed(self.t_start) * self.nodes / 3600
 
@@ -270,7 +271,7 @@ class coll_unit:
 
     def finish(self, rec):
         a, m, journal = self.a, self.model, self.journal
-        if journal.salvage and not a.replay:
+        if journal.salvage and not a.synthetic:
             print(f"salvage: the earlier jobs took {journal.earlier_seconds() * self.nodes / 3600:.3f} node-h, "
                   f"{journal.reused * self.nodes / 3600:.3f} of it billed for the {journal.n_cached} replies reused",
                   file=sys.stderr)
@@ -307,7 +308,7 @@ class unit_record:
 
 # what a job record keeps in the variant (the facts of the execution); its other fields are the
 # run's settings (unit_record.settings), kept whole in the journal
-JOB_FACTS = ("start", "end", "hosts", "library", "launch", "topology_warnings", "replay", "tool", "mode",
+JOB_FACTS = ("start", "end", "hosts", "library", "launch", "topology_warnings", "synthetic", "tool", "mode",
              "inner_selection", "salvage", "imported_from")
 
 
@@ -560,51 +561,25 @@ def live(a, shared=None):
     return send, make_req, probe, layouts, sizes, nodes, ppn_max, info["max_m"], meta, srv
 
 
-def replay(a):
-    sys.path.insert(0, os.path.join(REPO, "replay"))
-    from common import FIXED, NODES, NoData, load_gt, load_sessions
-    from replay_v2 import Replay2
-    try:
-        gt = load_gt()
-    except NoData as e:
-        sys.exit(str(e))
-    layouts = sorted({(n, p) for n, p in zip(gt.N, gt.ppn)})
-    nodes = NODES
-    if a.replay_nodes:          # an allocation of this many nodes, as if the others were not there
-        nodes = a.replay_nodes
-        layouts = [(n, p) for n, p in layouts if n <= nodes]
-    sizes = sorted(int(m) for m in gt.m.unique())
-    rep = Replay2(load_sessions(), a.seed)
-    # --replay-alias NAME=REC@single|multi|hier: NAME replays REC's data and runs only on such
-    # layouts (hier: several nodes and several ranks per node)
-    alias = {}
-    for x in a.replay_alias:
-        name, rest = x.split("=", 1)
-        rec, where = rest.split("@", 1)
-        if rec not in FIXED + ["auto"] or where not in ("single", "multi", "hier"):
-            sys.exit(f"--replay-alias {x}: need NAME=REC@single|multi|hier with REC a recorded algorithm")
-        alias[name] = (rec, where)
+def synthetic(a):
+    restrictions = {x.name: list(x.restrictions) for x in catalog_algs(a)[0] or []}
+    costs = dict(x.split("=", 1) for x in a.synthetic_cost)
+    for name, model in costs.items():
+        if model not in COST_MODELS:
+            sys.exit(f"--synthetic-cost {name}={model}: not one of {', '.join(COST_MODELS)}")
+    srv = synthetic_server(a.op, a.launch, a.seed, a.batches, restrictions, costs)
+    nodes, ppn_max = a.nodes or 8, a.ppn or 32
+    layouts = [(n, p) for n in axis_values(nodes) for p in axis_values(ppn_max) if n * p > 1]
+    sizes = size_grid(a.max_m)
+    counts = {"counts": a.counts} if a.counts != "uniform" else {}
+    if a.inplace:
+        counts["inplace"] = 1
 
     def make_req(n, ppn, alg, m):
-        return dict(op=a.op, alg=alg, m=m, p=n * ppn, ppn=ppn)
-
-    def send(reqs, occurrences, timeout_ok=False):
-        out = []
-        for r, k in zip(reqs, occurrences):
-            t, wall = rep.one(alias.get(r["alg"], (r["alg"],))[0], r["p"] // r["ppn"], r["ppn"], r["m"], k)
-            out.append({"status": "ok", "t_us": [float(t)], "wall_us": float(wall)})
-        return out
-
-    def probe(req):     # the recorded algorithms run everywhere, aliases where they say, others nowhere
-        n, ppn = req["p"] // req["ppn"], req["ppn"]
-        if req["alg"] in alias:
-            where = alias[req["alg"]][1]
-            ok = n == 1 if where == "single" else n > 1 and (where == "multi" or ppn > 1)
-        else:
-            ok = req["alg"] in FIXED + ["auto"]
-        return {"status": "ok" if ok else "error", "msg": "" if ok else "not in the recorded data", "wall_us": 0.0}
-    meta = {"replay": {"data": "replay/data", "seed": a.seed}}
-    return send, make_req, probe, layouts, sizes, nodes, max(p for _, p in layouts), max(sizes), meta, None
+        theta = a.maps[alg].req_cvars(a.op, n * ppn, m) if alg in a.maps else {}
+        return dict(op=a.op, alg=alg, m=m, p=n * ppn, ppn=ppn, batches=a.batches, **counts, **theta)
+    meta = {"synthetic": {"seed": a.seed, "costs": costs}}
+    return srv.send, make_req, srv.probe, layouts, sizes, nodes, ppn_max, max(sizes), meta, None
 
 
 def make_measure(journal, send, make_req, on_reply=None):
@@ -639,7 +614,7 @@ def make_measure(journal, send, make_req, on_reply=None):
         return [(None if r.get("status") == "timeout" else float(np.median(r["t_us"])), float(r["wall_us"]))
                 for r in out]
     measure.answered = {}
-    measure.wall_us = 0.0       # recorded wall time of every answer (replay bills this)
+    measure.wall_us = 0.0       # wall time of every answer (synthetic runs bill this)
     return measure
 
 
@@ -960,7 +935,7 @@ def layout_algs(a, m, sample, by_name, stage, inner_text):
             if not inner_text:
                 print(f"{x}: compositional, not measured at --layouts without --inner-selection", file=sys.stderr)
                 continue
-            miss = missing_inner(by_name[x], inner_text) if x in by_name and not a.replay else []
+            miss = missing_inner(by_name[x], inner_text) if x in by_name and not a.synthetic else []
             if miss:
                 print(f"{x}: not measured at --layouts, --inner-selection has no tree for {', '.join(miss)}",
                       file=sys.stderr)
@@ -993,9 +968,9 @@ def extend(a, model, measure, probe, inner_hash, clock, nodes, allocation, on_la
                      + ", ".join(f"{x} (stage {stage[x]})" for x in high))
     if a.algs == ["all"]:       # the catalog's algorithms the model lacks (compositional ones need their file)
         want = [x.name for x in algs if x.name not in m.names()
-                and (not x.inner or a.inner_selection or a.replay)
+                and (not x.inner or a.inner_selection or a.synthetic)
                 and (a.max_stage is None or stage.get(x.name, 1) <= a.max_stage)]
-        if not a.replay:
+        if not a.synthetic:
             for name in [x for x in want if by_name[x].inner and missing_inner(by_name[x], inner_text)]:
                 print(f"{name}: not added, --inner-selection has no tree for "
                       f"{', '.join(missing_inner(by_name[name], inner_text))}", file=sys.stderr)
@@ -1006,10 +981,10 @@ def extend(a, model, measure, probe, inner_hash, clock, nodes, allocation, on_la
         if algs is not None and name not in by_name:
             sys.exit(f"--algs: {name} is not a {a.op} algorithm in {a.catalog}")
     comp = [x for x in want if by_name.get(x) is not None and by_name[x].inner]
-    if comp and not a.inner_selection and not a.replay:
+    if comp and not a.inner_selection and not a.synthetic:
         sys.exit(f"--algs: {', '.join(comp)} compositional: give --inner-selection (the tuning file of its "
                  "inner calls)")
-    miss = {x: missing_inner(by_name[x], inner_text) for x in comp if not a.replay}
+    miss = {x: missing_inner(by_name[x], inner_text) for x in comp if not a.synthetic}
     for name in [x for x in comp if miss.get(x)]:
         sys.exit(f"--algs: {name}: --inner-selection has no tree for its inner calls into "
                  f"{', '.join(miss[name])} (name=<section>-auto); tune those first")
