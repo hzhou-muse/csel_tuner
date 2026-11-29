@@ -67,15 +67,17 @@ def test_merge():
 
 
 def test_left_out():
+    bits = ["hierarchical"]
     x = select_model(coll_algo(catalog_entry("bcast", "binomial", {})))
-    assert not x.left_out()
+    assert not x.left_out(bits, {})
     x.data.add_pre(0, 1, 2, False)
-    assert x.left_out()
+    assert x.left_out(bits, {})             # unrestricted: any failure
     x.data.add_pre(1, 1, 2, True)           # the latest precheck counts
-    assert not x.left_out()
+    assert not x.left_out(bits, {})
     y = select_model(coll_algo(catalog_entry("bcast", "smp", {"restrictions": "hierarchical"})))
     y.data.add_pre(0, 1, 2, False)
-    assert not y.left_out()                 # restricted: it may fail where its restriction does not hold
+    assert not y.left_out(bits, {(1, 2): 0})    # expected: its restriction does not hold there
+    assert y.left_out(bits, {(1, 2): 1})        # unexpected: it holds, and the algorithm failed
 
 
 def test_param_model():

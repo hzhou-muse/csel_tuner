@@ -833,6 +833,7 @@ smp's inner calls follow it.
 | `tree nests N levels` | MPICH's parser allows 64; use a larger `--tol` |
 | `unknown condition` at `MPI_Init` | a `--node-aware` file on an MPICH without `num_nodes`/`ppn` conditions (before pmodels/mpich#8048) |
 | `precheck: X fails at ... without restrictions` | an unrestricted algorithm errors on a layout; it is left out; the message is MPICH's |
+| `precheck: left out (fails where its restrictions hold)` | an algorithm failed at a layout whose mask allows it (unrestricted: any failure); it is never selected and its fit, if any, is dropped |
 | `Algorithm selected is not supported` in an error reply | a forced algorithm whose restriction fails, with `MPIR_CVAR_COLLECTIVE_FALLBACK=error` |
 
 ## 11. Tests

@@ -887,10 +887,11 @@ def restriction_sets(a, model, algs, probe):
     feas, masks, notes = precheck(probe, model.layouts, algs1, bits, mem_known(bits, model.mem))
     for n in notes:
         print("precheck: " + n, file=sys.stderr)
-    # an unrestricted algorithm that fails somewhere is left out everywhere
-    broken = {x.name for x in algs1 if x.mask(bits) == 0 and any(x.name not in f for f in feas.values())}
+    # an algorithm that fails where its restrictions hold is left out everywhere
+    broken = {x.name for x in algs1 if any(x.name not in feas[l] and x.allowed(bits, masks[l]) for l in feas)}
     if broken:
-        print(f"precheck: left out (fails without a restriction): {', '.join(sorted(broken))}", file=sys.stderr)
+        print(f"precheck: left out (fails where its restrictions hold): {', '.join(sorted(broken))}",
+              file=sys.stderr)
     algs1 = [x for x in algs1 if x.name not in broken]
     sets = plan_sets(algs1, bits, masks)
     for mask, lays, names in sets:
@@ -1170,9 +1171,9 @@ def extend(a, model, measure, probe, inner_hash, clock, nodes, allocation, on_la
         for n in m.update_masks(cat_algs):
             print("precheck: " + n, file=sys.stderr)
         feas = m.feasible()
-        broken = sorted(x for x in sample if m.mask_of(x) == 0 and any(x not in f for f in feas.values()))
+        broken = sorted(sample & set(m.left_out()))
         if broken:
-            print(f"precheck: left out (fails without a restriction): {', '.join(broken)}", file=sys.stderr)
+            print(f"precheck: left out (fails where its restrictions hold): {', '.join(broken)}", file=sys.stderr)
             sample -= set(broken)
         left_out = m.left_out()
         comp_algs = [by_name[x] for x in m.names() if x in by_name and by_name[x].inner and x not in left_out]

@@ -82,10 +82,12 @@ class select_model(algo_model):
             raise ValueError("%s: a curve on another size grid" % self.key())
         self.fit.set_curve(lay, curve)
 
-    def left_out(self):
-        """Whether it fails without a restriction: none declared, and its latest precheck failed at
-        some layout."""
-        return not self.algo.restrictions and not all(self.data.last_prechecks().values())
+    def left_out(self, bits, masks):
+        """Whether its latest precheck failed at a layout whose restriction mask allows it (a failure
+        its restrictions do not explain; an unrestricted algorithm: any failure). bits: the
+        condition names; masks: {layout: mask}, 0 where it has none."""
+        return any(not ok and self.algo.allowed(bits, masks.get(lay, 0))
+                   for lay, ok in self.data.last_prechecks().items())
 
     def predict(self, n, ppn):
         return self.fit.predict(n, ppn)

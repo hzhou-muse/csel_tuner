@@ -148,8 +148,10 @@ self-contained, one block per variant.
 | `job` | `job K {json}` | the variant's job K, numbered from 0 in order: one launch of collmodel that measured into it (below) |
 | `run` | `run {json}` | one collmodel run on the variant, in order: its settings, what it did and how it stopped (below) |
 
-An algorithm is **left out** (unrestricted, but its latest precheck failed
-at some layout) by its prechecks; the file does not list it.
+An algorithm is **left out** when its latest precheck failed at a layout
+whose mask allows it: a failure its restrictions do not explain (for an
+unrestricted algorithm, any failure). It is derived from the prechecks and
+masks, never selected, and has no fit; the file does not list it.
 
 ### Algorithm lines
 

@@ -232,6 +232,29 @@ def test_masks_and_fixed_point():
     assert problems and "node_comm" in problems[0]
 
 
+def test_left_out_unexpected():
+    """A restricted algorithm that fails where another one shows its restriction holds is left out,
+    and its fit dropped; a failure where the restriction does not hold is expected."""
+    import numpy as np
+    from csel_tuner.algo_model import algo_fit
+    from helpers import named, variant
+    bits = load_catalog().restriction_bits()
+    layouts = [(1, 4), (2, 4)]
+    rg = {"restrictions": ["MPIDI_CH4_release_gather"]}
+    m = variant("bcast", layouts, {}, bits, algorithms={"binomial": {}, "release_gather": rg, "rg2": rg})
+    for lay in layouts:
+        named(m, "binomial").data.add_pre(0, lay[0], lay[1], True)
+        named(m, "release_gather").data.add_pre(0, lay[0], lay[1], lay[0] == 1)
+        named(m, "rg2").data.add_pre(0, lay[0], lay[1], False)
+        for name in ("release_gather", "rg2"):
+            named(m, name).fit = algo_fit([1, 2], {(1, 4): np.zeros(2)})
+    notes = m.update_masks([x.algo for x in m.models.values()])
+    assert m.masks == {(1, 4): 16, (2, 4): 0}
+    assert m.left_out() == ["rg2"] and any(n.startswith("rg2: left out") for n in notes)
+    assert named(m, "rg2").fit is None and named(m, "release_gather").has_fit
+    assert [x.name for x in m.set_models(16)] == ["release_gather"]
+
+
 def have_data():
     d = os.path.join(REPO, "replay", "data")
     return os.path.exists(os.path.join(d, "gt.csv.gz")) and os.path.exists(os.path.join(d, "sessions.csv.gz"))
@@ -325,5 +348,6 @@ if __name__ == "__main__":
     test_dispatch_and_choice()
     test_two_set_replay()
     test_masks_and_fixed_point()
+    test_left_out_unexpected()
     test_compositional_add_replay()
     print("ok")

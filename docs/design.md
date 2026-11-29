@@ -439,7 +439,10 @@ subset of S, so whatever runs in a set also runs in any larger one. A
 layout's mask comes from the precheck: the bits of every algorithm that
 ran; an algorithm that failed with all but one of its bits known true
 makes that one false; a bit no algorithm decides is taken as false and
-reported. The conditions the launch kind decides (`gpu_local`, `gpu_coll`) are
+reported. A failure is thus expected where the mask does not allow the
+algorithm; a failure where it does (for an unrestricted algorithm, any
+failure) is one its restrictions do not explain, and the algorithm is
+**left out**: never selected, in any set, and kept without a fit. The conditions the launch kind decides (`gpu_local`, `gpu_coll`) are
 known before the precheck, and colltree sets a unit's input conditions
 (`inplace`, ...) in all its masks from its variant (§12.3). The model file
 records the bit names. The subtree `<op>-intra-<mask>` serves calls whose
@@ -1079,8 +1082,8 @@ compositional algorithm's inner selection is such an auto algorithm.
 and its two parts are independent: measurements without a fit (a run cut
 short), a fit without measurements (imported or synthetic curves), or both.
 What it can do follows from what it has: predicting needs a fit, being
-**left out** (unrestricted, but its latest precheck failed somewhere) needs
-prechecks. The size grid belongs to the fit, not to the variant.
+**left out** (its latest precheck failed at a layout whose mask allows it)
+needs prechecks and masks; a left-out algorithm keeps no fit. The size grid belongs to the fit, not to the variant.
 
 **Data, derived state and IO are apart.** A variant does no IO; the model
 file exists only while it is read or written (`model_file.py`). Masks,
