@@ -16,11 +16,14 @@ algo_data: the records: meas (measurements) and precheck (prechecks)
     - merge(): measurements by the model's meas_key; a later block replaces all earlier ones at a
       key, prechecks by layout
 algo_fit: curves {layout: log2 T on its size grid} and the penalty -> single.LayoutModel
-    - refit(): from the measurements, PCHIP (log-log) through the medians at each layout
+    - refit(): the curves as a function of the measurements alone, independent of the order they
+      were taken in (docs/design.md, section 12.6): the fit of a model file is refit(data)
 """
 import numpy as np
 
 from .single import LayoutModel, pchip_log
+
+PRIOR_MIN = 3       # other layouts of its class that give a layout a cross-layout prior (refit)
 
 
 class algo_model:
@@ -204,16 +207,37 @@ class algo_fit:
 
     @classmethod
     def refit(cls, data, sizes):
-        """The curves through data's plain measurements at each layout: PCHIP (log-log) through the
-        medians of each grid size, on the grid."""
+        """The curves of data's plain measurements on the grid, a function of the data alone (not
+        of the order it was taken in; docs/design.md, section 12.6). The base layouts are those
+        measured at both ends of the grid: their own curves are PCHIP (log-log) through the medians
+        of each size, interpolation only. Every layout's curve is then the cross-layout prediction
+        from the other base layouts (their LayoutModel, its penalty fitted once on all base curves;
+        of its class, single-node or not, where that has PRIOR_MIN, else of all) corrected by the
+        residuals at its measured sizes, held constant beyond them; with fewer base layouts, its
+        own curve (a base layout's, or a partial one's held constant beyond its measured sizes):
+        never an extrapolation of a layout's own points."""
         lx = np.log2(np.maximum(np.asarray(sizes, float), 1))
-        curves = {}
+        last = len(sizes) - 1
+        pts = {}
         for lay in data.layouts():
             v = data.values(lay, sizes)
-            if not v:
+            if v:
+                k = sorted(v)
+                pts[lay] = (k, [float(np.median(v[i])) for i in k])
+        own = {lay: pchip_log(lx[k], y, np.clip(lx, lx[k[0]], lx[k[-1]])) for lay, (k, y) in pts.items()}
+        base = {lay: own[lay] for lay, (k, _) in pts.items() if k[0] == 0 and k[-1] == last}
+        a = LayoutModel(base).a if len(base) > PRIOR_MIN else None
+        curves = {}
+        for lay, (k, y) in pts.items():
+            rest = {l: c for l, c in base.items() if l != lay}
+            same = {l: c for l, c in rest.items() if (l[0] == 1) == (lay[0] == 1)}
+            rest = same if len(same) >= PRIOR_MIN else rest
+            if a is None or len(rest) < PRIOR_MIN:
+                curves[lay] = own[lay]
                 continue
-            k = sorted(v)
-            curves[lay] = pchip_log(lx[k], [float(np.median(v[i])) for i in k], lx)
+            prior = LayoutModel(rest, a=a).predict(*lay)
+            xq = np.clip(lx, lx[k[0]], lx[k[-1]])
+            curves[lay] = pchip_log(lx[k], [yi - prior[i] for i, yi in zip(k, y)], xq) + prior
         return cls(sizes, curves)
 
     def set_curve(self, lay, curve):

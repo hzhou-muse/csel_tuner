@@ -1,10 +1,13 @@
-"""End to end on recorded data: bin/collmodel --replay (v2, a collmodel/4 model), then bin/colltree.
+"""End to end on recorded data: bin/collmodel --replay (v2, a collmodel/7 model whose fit is refit(data)),
+then bin/colltree.
 Needs pandas and replay data (replay/README.md); skipped without data."""
 import json
 import os
 import subprocess
 import sys
 import tempfile
+
+import numpy as np
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, REPO)
@@ -30,6 +33,11 @@ def test_v2_then_tree():
         vs = model_file.load(model)
         assert model_file.format_of(model) == "collmodel/7" and len(vs) == 1 and len(vs[0].fitted()) == 3 \
             and vs[0].records()
+        from csel_tuner.algo_model import algo_fit
+        for x in vs[0].models.values():                     # the file's fit is a function of its data
+            again = algo_fit.refit(x.data, x.fit.sizes)
+            assert sorted(again.curves) == x.fit.layouts()
+            assert all(np.allclose(again.curves[l], x.fit.curves[l], atol=1e-5) for l in again.curves)
         subprocess.run([sys.executable, os.path.join(REPO, "bin", "colltree"), model, "--out", tuning],
                        check=True, stdout=subprocess.DEVNULL)
         t = json.load(open(tuning))
