@@ -4,7 +4,7 @@ The model file holds every measurement of a run with its provenance, and the
 fits derived from them; collmodel writes it and adds to it, colltree reads
 it. This document is its format reference; why the file is shaped this way
 (data as the source of truth, variants, incremental models) is in
-[design.md](design.md), sections 12 and 15. The reader and writer are
+[design.md](design.md), sections 11 and 13. The reader and writer are
 `csel_tuner/model_file.py`, the only code that reads or writes it.
 
 ## Two headers, one syntax
@@ -12,7 +12,7 @@ it. This document is its format reference; why the file is shaped this way
 | Header | Holds | In memory |
 |---|---|---|
 | `collmodel/7` | a selection model file: per variant, the performance model of each algorithm (collmodel's output, colltree's input) | `select_variant` |
-| `collparam/1` | a parameter model file: per variant, the measurements of a parameterized algorithm with their parameters and the param map fitted to them (bin/algoparam's output, `collmodel --param-map`'s input; design.md §14) | `param_variant` |
+| `collparam/1` | a parameter model file: per variant, the measurements of a parameterized algorithm with their parameters and the param map fitted to them (bin/algoparam's output, `collmodel --param-map`'s input; design.md §12) | `param_variant` |
 
 Files of earlier formats convert once (below); a tool given one stops with a
 message naming the converter.
@@ -161,7 +161,7 @@ masks, never selected, and has no fit; the file does not list it.
 
 An `@algo` line starts an algorithm's section; the lines up to the next
 `@algo` or `@end` belong to it. It has three parts, the parts of an
-algorithm's model (design.md §15): the identity lines (`info`, a selection file's
+algorithm's model (design.md §13): the identity lines (`info`, a selection file's
 `map`) right after `@algo`, then an `@fit` line and the fit's lines (`grid`,
 `penalty`, `curve`; a parameter file's `map`), and an `@data` line and the
 measurements (`params`, `meas`, `precheck`). `@fit` and `@data` come in either
@@ -171,20 +171,20 @@ extended or merged with new measurements; one with data but no fit has no
 curves (loading does not derive one; an algorithm left out or measured under
 an earlier inner selection keeps its data without a fit on purpose). A line
 outside its part is an error. collmodel writes every `@fit` as the refit of
-its `@data` (`algo_fit.refit`, design.md §12.6), so `@fit` is a cache: a
+its `@data` (`algo_fit.refit`, design.md §11.6), so `@fit` is a cache: a
 file converted from an older format keeps its earlier curves until a run
 writes the unit again.
 
 | Line | Syntax | Meaning |
 |---|---|---|
-| `@algo` | `@algo KEY` | the algorithm's identity, its coll_algo key (design.md §15): its catalog name (e.g. `binomial`, `nb`, `buffer_swap`, or `auto`: MPICH's selection), then `theta=p:v,...` (the leaf parameters it ran at, values in JSON), `map=RULE@HASH` (measured at a param map), `inner=HASH` (a compositional algorithm: the tree of its inner calls; `inner=auto`: MPICH's built-in selection), `tree=HASH` (auto with a tuning file). An algorithm under another theta, map or inner selection is another algorithm. In a parameter file: the name only |
+| `@algo` | `@algo KEY` | the algorithm's identity, its coll_algo key (design.md §13): its catalog name (e.g. `binomial`, `nb`, `buffer_swap`, or `auto`: MPICH's selection), then `theta=p:v,...` (the leaf parameters it ran at, values in JSON), `map=RULE@HASH` (measured at a param map), `inner=HASH` (a compositional algorithm: the tree of its inner calls; `inner=auto`: MPICH's built-in selection), `tree=HASH` (auto with a tuning file). An algorithm under another theta, map or inner selection is another algorithm. In a parameter file: the name only |
 | `@fit`, `@data` | `@fit`, `@data` | start the fit's and the data's lines |
 | `info` | `info {json}` | its catalog entry: `leaf` (the CSEL leaf function, or null for `MPIR_<Coll>_intra_<name>`), `restrictions` (condition names), `inner` (the inner calls of a compositional algorithm, `section@comm[k=v]`) |
 | `map` | `map {json}` | the param map (`rule`, its `version`, `consts`, `hash`, the calibration's `fit` report, not part of the hash): of `map=` in a selection file (an identity line), the fit in a parameter file (under `@fit`). A map of another rule version than the code's is refused (a parameter file keeps it for `algoparam --refit`) |
 | `params` | `params NAME ...` | a parameter file: the parameters each `meas` line carries, in its columns |
 | `grid` | `grid m ...` | its fit's grid, where it differs from the unit's |
 | `penalty` | `penalty intra\|inter A ...` or `penalty intra\|inter -` | the non-power-of-two penalty a(m) of its layout model, one value per grid size, for single-node (`intra`) or multi-node (`inter`) layouts; `-`: nothing fitted for that class (below) |
-| `curve` | `curve NxPPN V ...` | log2 of the time in µs at every grid size, at one layout where it was measured: the cross-layout prediction of the other fully measured layouts corrected by the residuals at its measured sizes (design.md §12.6), so measured sizes exactly and the others in the shape the other layouts show |
+| `curve` | `curve NxPPN V ...` | log2 of the time in µs at every grid size, at one layout where it was measured: the cross-layout prediction of the other fully measured layouts corrected by the residuals at its measured sizes (design.md §11.6), so measured sizes exactly and the others in the shape the other layouts show |
 | `meas` | `meas N PPN M WALL JOB FLAGS [P ...] T ...` | one measurement (columns below) |
 | `precheck` | `precheck N PPN OK JOB [MSG]` | one precheck: whether the forced algorithm ran at the layout (`OK` 1 or 0), the job, and MPICH's error message (the rest of the line) when it did not |
 
@@ -201,7 +201,7 @@ The columns of `meas`:
 | `JOB` | the index of the `job` line that measured it |
 | `FLAGS` | `-`, or in this order: `a` a drift anchor (an earlier point measured again), `g` a growth anchor (a fixed point for growth fits). The fit skips `a` and `g` points |
 | `P ...` | a parameter file: the value of each parameter of the `params` line |
-| `T ...` | one value per timed batch: the batch's synchronized latency per call in µs (with `sync=call`, the slowest rank's mean call time; design.md §3.2). The fit takes their median |
+| `T ...` | one value per timed batch: the batch's synchronized latency per call in µs (with `sync=call`, the slowest rank's mean call time; design.md §5.2). The fit takes their median |
 
 ### The JSON of `job` and `run`
 
@@ -238,10 +238,10 @@ writes them into the leaves, so a tuning file runs an algorithm the way it
 was measured, also under `--env` overrides. A boolean comes out as 0 or 1
 (MPI_T reports it as an int). An algorithm without a theta (a synthetic run) gets
 colltree's frozen table of the 2026-10 defaults; one measured at a param
-map gets each leaf's parameters from the map (design.md §14).
+map gets each leaf's parameters from the map (design.md §12).
 
 **The penalty.** An algorithm's model across layouts is a LayoutModel
-(design.md §5) over all its curves:
+(design.md §7) over all its curves:
 
 ```
 T(N, ppn, m) = S(log2 N, log2 ppn, m) x (1 + a(m) s(p)),   p = N ppn

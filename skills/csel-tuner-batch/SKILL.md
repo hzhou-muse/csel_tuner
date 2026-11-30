@@ -9,7 +9,7 @@ csel_tuner (https://github.com/hzhou-muse/csel_tuner; this skill lives in its `s
 measures MPICH collective algorithms and writes a tuning file for MPICH's
 collective selection (CSEL). Its two tools do one thing each; a **batch
 strategy** is the plan of which calls to make in which jobs. This skill is
-that layer. Read `docs/design.md` §11–12 and `docs/usage.md` §6–9 in the
+that layer. Read `docs/design.md` §10–11 and `docs/usage.md` §6–9 in the
 repo for the tools themselves; this file assumes them.
 
 ## The building blocks
