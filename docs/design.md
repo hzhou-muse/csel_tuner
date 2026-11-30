@@ -113,7 +113,9 @@ model
   algo_model.py    algo_model (selection) and algo_param_model (parameters): a coll_algo with
                    its algo_data (measurements, prechecks) and algo_fit (curves, penalty; refit)
   coll_algo.py     coll_algo, an algorithm's identity; catalog, catalog_entry, inner_call
-  algo_params.py   param_map; rule(name) loads param_<name>.py (param_circ_graph.py)
+  algo_params.py   param_map; rule(name) loads param_<name>.py (circ_graph, ring, tree, radix,
+                   scatterv_allgatherv); the scoped rules' cell table, grid fit and report
+  sched_model.py   the radix algorithms' schedules replayed (counts, topology features)
   model_file.py    read, merge, write and append collmodel/7 and collparam/1
 samplers and builders
   single.py        GridSampler (sizes at one layout), LayoutModel (across layouts), Builder (§7)
@@ -158,7 +160,7 @@ op=bcast m=65536 p=256 ppn=8 batches=5 sync=call cvar.MPIR_CVAR_BCAST_INTRA_ALGO
 | `batches`, `target_us` | timed batches; calibration target per batch | 3, 1000 |
 | `sync` | `batch`: calls back to back; `call`: a barrier before each call, each timed alone | `batch` |
 | `check` | `1`: run the operation once on known data before the measurement and verify the result on every rank; `check_err` is the number of wrong elements over all ranks. Every operation with data (not barrier, ibarrier, pingpong), through the measured call, with `counts=` and `inplace=1` (`server/macros/check.def`) | `0` |
-| `cvar.<NAME>` | MPI_T control variable for this request only (§5.5), up to 4 | — |
+| `cvar.<NAME>` | MPI_T control variable for this request only (§5.5), up to 8 | — |
 | `root`, `cache`, `pair`, `tag` | root rank; hot/cold buffer; ping-pong ranks; free text echoed | |
 
 `op=info` returns the job: nodes, ranks per node, hosts, the MPICH version,
@@ -933,7 +935,7 @@ older format keeps the curves it had until a run writes the unit again.
 
 Many algorithms have parameters (`extra_params` in the catalog), and their
 best values depend on the layout and the message size. Parameter tuning is
-kept apart from selection: a **param map** theta\*(comm_size, msg_size) is
+kept apart from selection: a **param map** theta\*(comm_size, msg_size[, ppn]) is
 calibrated per algorithm (`bin/algoparam`), and the selection then treats the
 algorithm as a plain one, measured and written at theta\*. Selection never
 sees a parameter space; calibration never sees other algorithms.
@@ -966,20 +968,48 @@ floor Fb); the best large-message chunk grows about as sqrt(m) up to a cap
 C. F, A, Fb and C are fitted; M0 = 64K, D = 8, Q = 8, Qb = 16, Mq = 16M
 are defaults any of which `--set` can fix or a q_len sweep refits (Qb).
 
+**The other rules** (docs/param_maps.md, with their calibration and
+validation): `ring` (ibcast and ireduce tsp_ring: the chunk with a chain
+depth term), `tree` (bcast tree and pipelined_tree, allreduce tree, ireduce
+tsp_tree: a tree type and radix per message-size regime, the pipelined ones
+with a sqrt chunk), `radix` (the k of allreduce recexch, allgather
+recexch_doubling and k_brucks, alltoall k_brucks, igather and iscatter
+tsp_tree: a constant, two regimes, a count model or a topology model over
+the replayed schedule) and `scatterv_allgatherv` (ibcast's two radices).
+
+**Node scopes and twins.** The newer rules keep a constant set per node
+scope, `single` (one-node layouts) and `multi`, picked by the layout's node
+count: the best parameters on one node and across nodes differ in form,
+not only in constants, and a merged set loses on both. theta then takes
+ppn (`theta(p, m, ppn)`, ppn = p on one node), which the topology model
+also uses. A rule serves algorithms by (collective, algorithm), each with
+its own parameters and CVARs; a nonblocking algorithm with a blocking
+twin's schedule takes the twin's map (the same constants, its own
+parameters), so only the twin is calibrated. circ_graph keeps one set for
+both scopes and serves its algorithm in several collectives (a family).
+
 **One module per rule.** `csel_tuner/algo_params.py` is the generic part: the
-map (identity, version check, per-request CVARs), the param-map files, and
-`rule(name)`, which loads `csel_tuner/param_<name>.py` on first use. A rule
-module has its version, parameter names and their CVARs (as in the
-catalog's `cvar_params`), its constants and their defaults per collective
-family, `theta` (the expression), `describe` and `check` (a warning about
-the server's settings); for `bin/algoparam` also its families, its command
-line options, `calibrate` (which points to measure, through a context that
-runs them) and `fit` (the constants from the measurements). algoparam
-itself is generic: it starts the server, runs the rule's calibration, fits
-and writes the units. The interface is as narrow as circ_graph needs; a
-second rule (a radix `k`, say) widens it where it must. Adding a rule:
-a `param_<name>.py` with that interface, its pinned-output test, and the
-algorithm's name as the rule name (or `algoparam --rule`).
+map (identity, version check, scopes, per-request CVARs), the param-map
+files, `rule(name)`, which loads `csel_tuner/param_<name>.py` on first
+use, `rule_of(op, alg)` (the rule serving an algorithm), and what the scoped
+rules share: the calibration rows, the cell table (regret per cell, the
+equivalent theta merged, repeats as a geometric mean), a grid fit, the
+choice among forms and the fit report. A rule module has its version,
+`ALGS` (the (collective, algorithm) pairs it serves, their parameters and
+CVARs as in the catalog's `cvar_params`, their twins), `CONSTS`, its
+defaults per algorithm (and scope), `validate`, `theta` (the expression),
+`describe` and `check` (a warning about the server's settings); for
+`bin/algoparam` also `family` (who may share a map), its command line
+options, `calibrate` (which points to measure, through a context that runs
+them) and `fit` (the constants from the measurements), and for the scoped
+rules `table`, `keys_of`, `default_keys` and `show` (the report and
+`--score`). Constants are numbers or names (a tree type, a form).
+algoparam itself is generic: it starts the server, runs the rule's
+calibration per scope, fits and writes the units (one per collective and
+algorithm, the twins included). `csel_tuner/sched_model.py` replays the
+radix algorithms' schedules for the radix rule. Adding a rule: a
+`param_<name>.py` with that interface, listed in `algo_params.RULES`, and
+its pinned-output test.
 
 **Calibration** (circ_graph). Rows of chunk sizes at q_len Q: every power of two from
 max(1K, m/16) (m <= 64K) or 4K (larger m) up to m, at m = 16K, 64K, 4M, 64M
@@ -1026,7 +1056,9 @@ measured; between grid sizes a call takes the theta of the next larger grid
 size, as with every msg_size split. On device buffers MPICH clamps a packed
 chunk to the pool cell (`MPIR_CVAR_CIRC_GRAPH_CHUNK_SIZE`), so a cap C above
 the cell acts as the cell; algoparam measures each such schedule once and
-collmodel warns.
+collmodel warns. A scoped map's leaf also splits on `num_nodes(1)` where
+the two scopes' theta differ, and a map that needs ppn (the radix rule's
+topology model) on `ppn`, whatever colltree's `--features`.
 
 ## 13. The structure of a model: variants, algorithms, identities
 
@@ -1155,8 +1187,11 @@ collmodel cannot tell it from a server.
   above the sampled comm size. Finer growth (k log_k p, effects that show
   only at large p) needs cost models per algorithm.
 - The v1 p90 error estimate is unreliable (few random checks).
-- **Algorithm parameters** (§12): one rule (circ_graph's chunk_size and
-  q_len). A map is part of a measured algorithm's identity (its key, §13);
-  MPICH loading a map itself is not there yet.
+- **Algorithm parameters** (§12, param_maps.md): rules for circ_graph,
+  the rings, the trees, the radix algorithms and ibcast scatterv +
+  allgatherv; host calibrations only so far (device buffers work the same
+  way, separately); the nonblocking twins are unchecked live. A map is part
+  of a measured algorithm's identity (its key, §13); MPICH loading a map
+  itself is not there yet.
 - **Auto algorithms** (§13): the model holds them (MPICH's selection with a
   tree, as a coll_algo), but no strategy measures them yet.

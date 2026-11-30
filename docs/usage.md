@@ -21,7 +21,7 @@ released tuning file, see [csel_campaign.md](csel_campaign.md).
 |---|---|
 | `bin/collmodel` | builds models: one algorithm (v1) or several (v2) |
 | `bin/colltree` | turns a v2 model into an MPICH tuning file (v3) |
-| `bin/algoparam` | calibrates a parameterized algorithm's param map (circ_graph's chunk_size and q_len) |
+| `bin/algoparam` | calibrates a parameterized algorithm's param map (circ_graph, rings, trees, radix k; docs/param_maps.md) |
 | `bin/check_server_launch`, `bin/check_catalog_algorithms` | check a site's launch and that each catalog algorithm runs (§5) |
 | `bin/generate_plan_sets`, `bin/run_plan_set`, `bin/check_plan_results`, `bin/score_plan_results` | plan sets: fixed lists of requests run without a driver, to check a system and validate a tuning file (§9) |
 | `csel_tuner/` | the Python package (interpolation, server driver, builders) |
@@ -567,33 +567,58 @@ bin/colltree s3.model --out tuning.json      # s3 includes s2, which includes s1
 ### 6.8 Tuned algorithm parameters (`bin/algoparam`)
 
 A parameterized algorithm can be measured at tuned parameters instead of
-its CVAR defaults (design.md §12). Today: circ_graph's `chunk_size` and
+its CVAR defaults (design.md §12). The rules: circ_graph's `chunk_size` and
 `q_len` (an MPICH with pmodels/mpich#8186, where they are algorithm
-parameters). One calibration per family and memory kind, on the largest
-allocation the tuning file serves, then the usual collmodel run with the
-maps:
+parameters), and the ring, tree, radix and scatterv_allgatherv rules
+(docs/param_maps.md lists the algorithms, constants and twins). One
+calibration per family (circ_graph) or blocking algorithm (the others) and
+memory kind, on the largest allocation the tuning file serves, then the
+usual collmodel run with the maps:
 
 ```sh
 CAT=$MPICH_SRC/src/mpi/coll/coll_algorithms.txt
-bin/algoparam --op bcast --also ibcast,allgather --catalog $CAT --site aurora --nodes 32 --ppn 96 \
-    --out cg_host.model --log cg_bcast.log
-bin/algoparam --op allreduce --also reduce --catalog $CAT --site aurora --nodes 32 --ppn 96 \
-    --out cg_host.model --log cg_allreduce.log
+A="--catalog $CAT --site aurora --nodes 32 --ppn 96 --out maps_host.model"
+bin/algoparam --op bcast --also ibcast,allgather $A --log cg_bcast.log
+bin/algoparam --op allreduce --also reduce $A --log cg_allreduce.log
+bin/algoparam --op bcast --alg pipelined_tree $A --log pt.log       # writes ibcast tsp_tree too
+bin/algoparam --op ibcast --alg tsp_ring $A --log ring.log
+bin/algoparam --op allreduce --alg recexch $A --log rx.log          # and the iallreduce twins
 bin/collmodel --colls bcast,ibcast,allgather,reduce:all,allreduce:all --algs all --max-stage 1 \
-    --catalog $CAT --param-map cg_host.model --site aurora --nodes 32 --ppn 96 --out s1.model --log s1
-bin/colltree s1.model --out tuning.json        # circ_graph leaves carry the theta of their region
+    --catalog $CAT --param-map maps_host.model --site aurora --nodes 32 --ppn 96 --out s1.model --log s1
+bin/colltree s1.model --out tuning.json        # mapped leaves carry the theta of their region
 ```
 
-- algoparam measures rows of chunk sizes at three layouts (1 x ppn, 2x1, the
-  full allocation; `--rows` changes them), fits the rule's constants, sweeps
-  q_len at m >= 16M (`--qlen`, `--qlen-at`; `--qlen ''` skips it), and prints
-  the regret of the rule and of the default per row cell. `--set A=16K` fixes
-  a constant; `--refit cg_host.model` refits from the recorded measurements
-  without measuring, with the constants the earlier fit had fixed fixed again
-  (the fit report keeps them, `"set"`); a `--set` replaces one, `--unset A`
-  drops one. The output is a parameter model file (collparam/1, model_file.md)
-  with a unit per collective (`--op` and each `--also`, one map); an existing
-  file keeps its other units.
+- circ_graph: algoparam measures rows of chunk sizes at three layouts (1 x
+  ppn, 2x1, the full allocation; `--rows` changes them), fits the rule's
+  constants, sweeps q_len at m >= 16M (`--qlen`, `--qlen-at`; `--qlen ''`
+  skips it), and prints the regret of the rule and of the default per row
+  cell.
+- The other rules measure, per node scope, every candidate theta of the
+  rule (param_maps.md §3) at the rows `1xP`, `NxP` and `Nx1` (N and P the
+  allocation's nodes and ranks per node) at `--sizes` (default
+  `8,128,2K,32K,512K,8M,64M`, reductions up to 8M), fit each scope's
+  constants and forms, and print per scope the regret of the rule, of the
+  MPICH default and of the per-layout oracle, then per cell the best
+  theta and the rule's. A scope the allocation does not reach keeps the
+  rule's defaults.
+- `--set A=16K` fixes a constant (`--set multi.A=16K` in one node scope;
+  names too: `--set multi.form=topo`, `--set single.ttl=kary`).
+  `--refit cal.model` refits from the recorded measurements without
+  measuring, with the constants the earlier fit had fixed fixed again (the
+  fit report keeps them, `"set"`); a `--set` replaces one, `--unset A`
+  drops one. `--refit` repeated fits the measurements of several files
+  together: repeats in separate launches (each launch's equivalent theta
+  count once, the launches as a geometric mean). The output is a parameter
+  model file (collparam/1, model_file.md) with a unit per collective (and,
+  for the newer rules, per algorithm: an `alg` tag); an existing file
+  keeps its other units.
+- Twins: the newer rules write, with the calibrated algorithm, the units of
+  its nonblocking twins (e.g. ibcast tsp_tree with bcast pipelined_tree;
+  `--no-twins` leaves them out); circ_graph takes `--also` (collectives of
+  its family). `--also OP:ALG` names others of the same family.
+- `--score maps.model --refit heldout.model` scores a calibrated map at
+  the measurements of another calibration (held-out layouts), its constants
+  as they are, and writes nothing (param_maps.md §4).
 - A file with host and gpu units: `--refit cg.model --launch gpu --op bcast
   --out cg.model` refits the gpu unit (that launch kind, else one with the
   same buffers, as `--param-map` picks) and, without `--also`, the units that
@@ -604,16 +629,24 @@ bin/colltree s1.model --out tuning.json        # circ_graph leaves carry the the
   cap you want measured (`--env MPIR_CVAR_CIRC_GRAPH_CHUNK_SIZE=524288` on
   both algoparam and collmodel).
 - `--alg` (default `circ_graph`) is the algorithm and `--rule` its param
-  rule, `csel_tuner/param_<rule>.py` (default: the algorithm's name). The
-  rule adds options of its own; circ_graph's: `--rows LAYOUT:SIZES;...`
-  (default `1xP:16K,64K,4M,64M;2x1:16K,64K,4M,64M;NxP:256K,512K,1M`, with N
-  and P the allocation's nodes and ranks per node), `--qlen` (the q_len
-  values swept, default `2,4,8,16,32`; `''` for none), `--qlen-at
+  rule, `csel_tuner/param_<rule>.py` (default: the rule serving `--op
+  --alg`). The rule adds options of its own; circ_graph's: `--rows
+  LAYOUT:SIZES;...` (default
+  `1xP:16K,64K,4M,64M;2x1:16K,64K,4M,64M;NxP:256K,512K,1M`), `--qlen` (the
+  q_len values swept, default `2,4,8,16,32`; `''` for none), `--qlen-at
   LAYOUT:SIZES;...` (default `NxP:16M,64M`), and `--pct` (the fit minimizes
-  this percentile of regret, default 98).
+  this percentile of regret, default 98); the others': `--rows`, `--sizes`
+  and `--pct`.
+- `--synthetic` answers from a made-up server whose best theta is a truth
+  map (the rule's defaults, `--truth [SCOPE.]CONST=VALUE` to change one;
+  `--noise`, `--seed`): the calibration and fit end to end without a
+  cluster, as the tests do. `--nodes` and `--ppn` give its allocation.
+- `--catalog` checks that the catalog's `extra_params` and `cvar_params` of
+  every algorithm written are the rule's.
 - collmodel prints each map it measures at. A model with a map measures at
   it in every later run (`--model`); another `--param-map` for the same
-  algorithm is refused.
+  algorithm is refused. A request carries at most 8 `cvar.*` (the
+  algorithm and its parameters).
 
 ## 7. Make and load the tuning file (`bin/colltree`)
 
@@ -891,8 +924,12 @@ python3 tests/test_stages.py     # algorithm stages from inner calls; disabled a
 python3 tests/test_coll_algo.py  # coll_algo keys (theta, param map, inner, auto), restrictions, a tree's default restrictions
 python3 tests/test_algo_model.py  # algo_model: data and fit apart, refit from measurements, merge of a later block, left_out
 python3 tests/test_collection.py  # colltree over several collectives and variants, --colls, --with, staleness
-python3 tests/test_params.py     # param maps: rule modules, version check, parameter files, a synthetic run with a map, algoparam --refit (--launch), colltree leaves
+python3 tests/test_params.py     # param maps: rule modules, version check, parameter files, a synthetic run with a map, algoparam --refit (--launch), colltree leaves; scoped maps in collmodel and colltree (num_nodes splits)
 python3 tests/test_param_circ_graph.py  # the circ_graph rule: its output pinned for its version, the calibration fit
+python3 tests/test_param_ring.py        # the ring, tree, radix and scatterv_allgatherv rules: output pinned
+python3 tests/test_param_tree.py        #   for the version, twins, a synthetic algoparam run (and refit);
+python3 tests/test_param_radix.py       #   ring also repeats and --score, radix the replayed schedules
+python3 tests/test_param_scatterv_allgatherv.py
 python3 tests/test_include.py    # include: relative paths, nesting, cycles, sha256, merges and their report, save, --model, --merge
 python3 tests/test_convert.py    # tools/convert_legacy.py (JSON) and convert_v6.py (collmodel/6) to collmodel/7, the same colltree output
 python3 tests/test_model_file.py # collmodel/7 and collparam/1: round trip, hand edits, errors, a block cut short, merge on load, append

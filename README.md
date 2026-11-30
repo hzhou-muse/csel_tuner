@@ -72,6 +72,9 @@ stages.
   stages, models over several runs, param maps, synthetic runs.
 - [docs/model_file.md](docs/model_file.md): the model file format
   (collmodel/7 text and collparam/1; converters for the older formats).
+- [docs/param_maps.md](docs/param_maps.md): the param map rules for the
+  parameterized algorithms (rings, trees, radix k), how to calibrate them
+  on a new system and how to validate them.
 
 ## Layout
 
@@ -81,13 +84,13 @@ bin/          collmodel, colltree, algoparam; check_server_launch, check_catalog
 csel_tuner/   Python package, top down: campaign (a collmodel invocation), run_unit (one unit's run:
               journal, transport, strategies), variant (one collective under one variant), algo_model
               (one algorithm's data and fit: algo_model, algo_param_model), coll_algo (algorithm identity, catalog), algo_params
-              (param maps), model_file (the file); builders single (v1), multi (v2), tree (v3),
+              (param maps; the rules param_*, sched_model), model_file (the file); builders single (v1), multi (v2), tree (v3),
               server driver, synthetic (a stand-in server for tests), interp, restriction kinds and
               input variants (kinds), restrict, stages
 tools/        converters of older model files (convert_v6, convert_legacy)
 server/       mpisrv.def, macros/*.def, colls/*.def (benchmark server, MyDef; generates mpisrv.c), gpu.c, Makefile
 launch/       config.sh, sites/*.sh
-docs/         csel_campaign.md, design.md, usage.md, model_file.md
+docs/         csel_campaign.md, design.md, usage.md, model_file.md, param_maps.md
 skills/       csel-tuner-batch: batch strategies and kit templates, as a Claude Code skill
 tests/        quick checks
 ```
