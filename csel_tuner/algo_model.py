@@ -152,7 +152,7 @@ class algo_fit:
 
     @classmethod
     def refit(cls, data, sizes):
-        # the rule and why: docs/design.md, section 12.6
+        # the rule and why: docs/design.md, section 11.6
         lx = np.log2(np.maximum(np.asarray(sizes, float), 1))
         last = len(sizes) - 1
         pts = {}

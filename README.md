@@ -19,7 +19,7 @@ MPIR_CVAR_COLL_SELECTION_JSON_FILE=tuning.json mpiexec ... ./app
 
 The model file keeps every measurement with its provenance, so a model
 grows over several runs: an algorithm added later costs only its own
-measurements (docs/design.md, section 12).
+measurements (docs/design.md, section 11).
 
 Status: every intra-communicator collective (blocking and nonblocking, in
 place where MPI allows, host and device buffers) is measured into one model
@@ -66,9 +66,10 @@ stages.
   layouts and collectives to measure in which jobs, and how to package that
   as a handoff kit (job script and operator plan templates). Copy or link
   the directory into `~/.claude/skills/` to use it as a skill.
-- [docs/design.md](docs/design.md): the server and its measurement method,
-  the three builders, file formats, synthetic runs, and the lessons
-  from measurements behind the design.
+- [docs/design.md](docs/design.md): the workflow, the architecture, a map
+  of the code, and the designs of its parts: the server and its
+  measurement method, the samplers and the tree, restriction sets and
+  stages, models over several runs, param maps, synthetic runs.
 - [docs/model_file.md](docs/model_file.md): the model file format
   (collmodel/7 text and collparam/1; converters for the older formats).
 

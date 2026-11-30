@@ -163,7 +163,7 @@ bin/collmodel --op bcast \
 - `--log` keeps a journal of every measurement, which lets a later job
   continue the run (§6.5). Always give one on a cluster.
 
-**Every algorithm, restricted ones included** (docs/design.md §11):
+**Every algorithm, restricted ones included** (docs/design.md §10):
 
 ```sh
 bin/collmodel --op bcast --algs all \
@@ -176,7 +176,7 @@ bin/collmodel --op bcast --algs all \
   general `nb` and `buffer_swap`); `--algs a,b,...` with `--catalog` takes
   those. The compositional ones (`smp`, `nb`, `buffer_swap`) are left for
   later. Restrictions csel_tuner has no kind for are reported as
-  `catalog:` lines (design.md §11).
+  `catalog:` lines (design.md §10).
 - The run starts with a precheck: one probe call (`--probe-m`, 1 KB) of each
   algorithm at each allowed layout. The server runs with
   `MPIR_CVAR_COLLECTIVE_FALLBACK=error`, so an algorithm whose restriction
@@ -194,7 +194,7 @@ bin/collmodel --op bcast --algs all \
 - Needs an MPICH whose `release_gather` condition has no side effects
   (pmodels/mpich#8048); with an older one the precheck of `release_gather`
   depends on how often it was evaluated.
-- The model file is collmodel/7 text, `*.model` (model_file.md; design.md §12, §15): variants
+- The model file is collmodel/7 text, `*.model` (model_file.md; design.md §11, §13): variants
   (units), each one collective under one variant and named by its tags
   (`coll`, the input conditions such as `inplace`, `datatype`, `counts`,
   `launch`), with the catalog's conditions and each layout's mask, and per
@@ -230,7 +230,7 @@ The budget counts every job of the run; the deadline is this job's
 ### 6.2 Add to a model
 
 `--model` adds algorithms, or layouts, to a model, measuring only what is
-new (design.md §12). The allocation must have the model's ranks per node and
+new (design.md §11). The allocation must have the model's ranks per node and
 at least its nodes; write to a new file (`--out` must not be the `--model`
 file, so that `--resume` finds the model the run started from). The new
 file includes the `--model` file (`include bcast.model sha256=...`) and
@@ -296,7 +296,7 @@ bin/collmodel --model b.model --layouts $L16 --algs all --max-stage 2 --inner-se
 - Growth anchors (below) take their default ladder from the job's allocation,
   so a larger job adds the new N and skips the points the model has.
 
-**Growth anchors** (`--growth-anchors`, design.md §12.1): a fixed set of
+**Growth anchors** (`--growth-anchors`, design.md §11.1): a fixed set of
 points for fits of how each algorithm's time grows with N and ppn, measured
 after the sampling of a create or add run, or alone to top up a model:
 
@@ -346,7 +346,7 @@ bin/collmodel --model bcast.model --growth-anchors --site aurora --nodes 32 --pp
   allocation of 16–32 nodes gives a ladder long enough to compare its lower
   and upper halves.
 
-**Compositional algorithms** (e.g. smp; design.md §11) are added with the
+**Compositional algorithms** (e.g. smp; design.md §10) are added with the
 tuning file of their inner calls loaded in the launch:
 
 ```sh
@@ -385,7 +385,7 @@ bin/collmodel --merge rerun.model --out e2e2.model      # optional: one self-con
 
 A later block's measurements replace the earlier ones at each point it
 measured, and the curves are refit where the two blocks' measurements
-differ (design.md §12.5). To measure a unit from scratch rather than grow
+differ (design.md §11.5). To measure a unit from scratch rather than grow
 it, measure it without `--model` into its own file.
 
 **Convert older model files.** The tools read only collmodel/7 (and
@@ -524,7 +524,7 @@ Then build one tuning file from both models (§7).
 Many units in one run: a unit is a collective in one variant (in place or
 not; for the reductions the builtin op `MPI_SUM`) and launch kind, named by
 its tags (§6.1). The compositional algorithms come in later stages, each
-measured with the trees of the earlier ones loaded (design.md §11).
+measured with the trees of the earlier ones loaded (design.md §10).
 
 ```sh
 CAT=$MPICH_SRC/src/mpi/coll/coll_algorithms.txt
@@ -567,7 +567,7 @@ bin/colltree s3.model --out tuning.json      # s3 includes s2, which includes s1
 ### 6.8 Tuned algorithm parameters (`bin/algoparam`)
 
 A parameterized algorithm can be measured at tuned parameters instead of
-its CVAR defaults (design.md §14). Today: circ_graph's `chunk_size` and
+its CVAR defaults (design.md §12). Today: circ_graph's `chunk_size` and
 `q_len` (an MPICH with pmodels/mpich#8186, where they are algorithm
 parameters). One calibration per family and memory kind, on the largest
 allocation the tuning file serves, then the usual collmodel run with the
@@ -768,7 +768,7 @@ collective's tree is in the same output.
 `--synthetic` answers every request from made-up cost curves instead of
 a server, so the tool's logic (sampling, restriction sets, compositional
 algorithms, adding to a model, growth, resume, budgets) runs without a
-cluster or MPICH. The numbers say nothing about MPICH; design.md §9 has
+cluster or MPICH. The numbers say nothing about MPICH; design.md §14 has
 the cost models.
 
 ```sh

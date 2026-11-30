@@ -2,17 +2,11 @@
 
 csel_tuner measures a cluster's MPI collective algorithms within a
 node-hour budget and produces a tuning file for MPICH's collective
-selection (CSEL). This document describes how it works and why. For how to
-run it, see [usage.md](usage.md).
-
-Status (2026-10-31): the server measures every intra-communicator
-collective, blocking and nonblocking, in place where MPI allows it, on host
-or device buffers. collmodel measures many units (a collective in one
-variant and launch kind, §12) in one run, in stages for the compositional
-algorithms (§11), into one model file, and colltree writes one tuning file
-over the whole collection. Validated live on a large system for MPI_Bcast
-(host and device buffers) and MPI_Allreduce (host); the other collectives
-are tested in local functional runs and on synthetic models.
+selection (CSEL). This document describes how it works and why: the
+workflow, the architecture, a map of the code, and the designs of its
+parts. How to run it is in [usage.md](usage.md), a campaign on a system end
+to end in [csel_campaign.md](csel_campaign.md), and the model file format in
+[model_file.md](model_file.md).
 
 ## 1. Goal
 
@@ -23,16 +17,51 @@ grid of layouts and sizes by the geometric mean, the p95 and the maximum.
 The tool decides what to measure, how much, and when to stop, trading
 measurement cost (node-hours) against regret.
 
-## 2. Architecture
+## 2. Workflow
+
+Two tools work around one model file; what to measure when is a plan
+outside both:
+
+- `collmodel` measures algorithms into a model. It reads the existing
+  model to decide where and how densely to sample, so an algorithm can be
+  added, or an existing one refined on more layouts, at the cost of the new
+  measurements only.
+- `colltree` turns a model into a tuning file. It measures nothing and runs
+  in seconds, so it can be rerun with other settings at will.
+- A **batch strategy** (which algorithms, collectives and layouts, in which
+  jobs, within which node-hours) is a sequence of calls to the two tools
+  and a validation (§11.4).
 
 ```
-bin/collmodel (driver, Python)                server/mpisrv (one MPI job of P ranks)
-  builder v1 / v2 (csel_tuner)                  rank 0 reads requests, broadcasts them,
-  csel_tuner.server.Server   -- batch of  -->   the requested sub-communicator measures,
-                             <-- replies ---    rank 0 writes one JSON reply per request
+coll_algorithms.txt --> collmodel --plan --> units, their algorithms by stage, the trees each needs
+                    --> algoparam -------> param maps (collparam/1)                          (§12)
+stage 1:   collmodel ------------------------------> model  --> colltree --> inner selection
+stage k:   collmodel --model --inner-selection ---> model (includes the earlier one)       (§10, §11)
+           colltree (all units) --> tuning JSON --> validation (plan sets) --> release
+```
+
+One collmodel run, per unit (a collective in one variant and launch kind):
+precheck every candidate algorithm at the allocation's layouts, which gives
+each layout its restriction mask and the restriction sets (§10); sample
+layouts and sizes, sending each refinement step to the server as one batch
+(§7, §8); refit every algorithm's curves from its data (§11.6); append the
+unit to the model file (§11.5). One colltree run: per collective and launch
+kind, the sets from the masks, a tree per set over the candidates (§9,
+§11.3), the dispatch between sets and variants, and the staleness check of
+compositional algorithms. The steps of a campaign, with the files each reads
+and writes, are in csel_campaign.md §2–3.
+
+## 3. Architecture
+
+```
+bin/collmodel (driver, Python)                      server/mpisrv (one MPI job of P ranks)
+  coll_campaign -> coll_unit -> sampler/builder       rank 0 reads requests, broadcasts them,
+  csel_tuner.server.Server  -- batch of requests -->  the requested sub-communicator measures,
+                            <-- replies -----------   rank 0 writes one JSON reply per request
+  (synthetic_server instead: made-up curves, no MPI, §14)
         |
-        v  model file (collmodel/7 .model: variants of measurements + fit)
-bin/colltree (builder v3)  -->  tuning JSON  -->  MPIR_CVAR_COLL_SELECTION_JSON_FILE
+        v  model file (collmodel/7 *.model: variants of measurements + fit)
+bin/colltree (the tree)  -->  tuning JSON  -->  MPIR_CVAR_COLL_SELECTION_JSON_FILE
 ```
 
 - One long-lived, warmed-up job serves every measurement. Launching a job
@@ -43,10 +72,70 @@ bin/colltree (builder v3)  -->  tuning JSON  -->  MPIR_CVAR_COLL_SELECTION_JSON_
   to rank 0; checked with Hydra and with PALS).
 - Batch mode (`--plan FILE --out FILE`) runs a fixed list of requests with
   no driver, for plan sets (`bin/run_plan_set`, usage.md §9).
+- **Model files** (collmodel/7 text, `*.model`, and collparam/1 for
+  parameter models; a file may include others): model_file.md and §13.
+  Older formats convert with `tools/convert_v6.py` (collmodel/6) and
+  `tools/convert_legacy.py` (the JSON collmodel/3 to /5).
+- **Tuning JSON:** CSEL subtrees, one per restriction set
+  (`name=bcast-intra-0`, ...), loaded with
+  `MPIR_CVAR_COLL_SELECTION_JSON_FILE`; each replaces MPICH's built-in
+  subtree of that name.
 
-## 3. The benchmark server (`server/mpisrv.def`)
+## 4. Code map
 
-### 3.1 Requests and replies
+**Programs** (`bin/`). `collmodel` and `colltree` are the core; the others
+are campaign scripts.
+
+| Program | What it does | Built on |
+|---|---|---|
+| `collmodel` | measures units into a model file; `--plan`, `--merge` | `campaign.coll_campaign` (a thin CLI) |
+| `colltree` | models to one tuning file | `Sets` (a set's candidates, scoring, its tree), the dispatch and `-gpu` sets (`gpu_coll_sets`, `swap_tree`), `stale`, `guarded` (growth guard), `tree.py` |
+| `algoparam` | calibrates a param map | the rule module's `calibrate` and `fit` (§12) |
+| `check_server_launch` | the server through the launcher's stdin, startup and overhead | mpisrv interactive mode |
+| `check_catalog_algorithms` | whether each catalog algorithm runs | `Server` |
+| `generate_plan_sets`, `run_plan_set`, `check_plan_results`, `score_plan_results` | plan sets: write, run (mpisrv batch mode), check, score | mpisrv batch mode |
+
+**Package** (`csel_tuner/`), top down:
+
+```
+run layer
+  campaign.py      coll_campaign: one collmodel invocation; its units in order, a server per
+                   launch kind, the job clock, SIGTERM; plan() for --plan
+  run_unit.py      coll_unit: one operation (create, extend, growth anchors) on one variant:
+                   open() binds the journal, the transport and the algorithms; create()/extend();
+                   finish() writes a unit_record. Journal (resume, salvage); live() and synthetic(),
+                   the transports (send, make_req, probe; live() re-warms, §6); make_measure,
+                   make_probe; Extender (sampling when adding to a model); anchors (drift),
+                   growth anchors
+model
+  variant.py       coll_variant: one collective under one variant (tags, jobs, runs);
+                   select_variant (algo_models, masks per layout, sets), param_variant
+  algo_model.py    algo_model (selection) and algo_param_model (parameters): a coll_algo with
+                   its algo_data (measurements, prechecks) and algo_fit (curves, penalty; refit)
+  coll_algo.py     coll_algo, an algorithm's identity; catalog, catalog_entry, inner_call
+  algo_params.py   param_map; rule(name) loads param_<name>.py (param_circ_graph.py)
+  model_file.py    read, merge, write and append collmodel/7 and collparam/1
+samplers and builders
+  single.py        GridSampler (sizes at one layout), LayoutModel (across layouts), Builder (§7)
+  multi.py         MultiSampler, OptimumModel, Builder2 (§8)
+  tree.py          fit_tree, prune_to, json_tree, json_choice (§9)
+restrictions
+  kinds.py         restriction kinds (input, launch, set), variants, collective properties
+  restrict.py      precheck, infer_mask, plan_sets, set names, fixed_point (§10)
+  stages.py        Stages: algorithm stages from inner calls (§10)
+support
+  server.py        Server: drives mpisrv (batches of requests, warm-up, timeouts, restart) (§6)
+  synthetic.py     synthetic_server (§14)
+  interp.py        PCHIP and Delaunay interpolation without scipy
+  layouts.py       axis_values (the layout axes), size_grid
+  growth.py        growth classes from growth anchors (colltree --guard-above)
+```
+
+The structure of a model, and why it is cut this way, is §13.
+
+## 5. The benchmark server (`server/mpisrv.def`)
+
+### 5.1 Requests and replies
 
 A request is one line of `key=value` tokens; a reply is one JSON object per
 line.
@@ -64,12 +153,12 @@ op=bcast m=65536 p=256 ppn=8 batches=5 sync=call cvar.MPIR_CVAR_BCAST_INTRA_ALGO
 | `counts` | v-operations: `uniform` (every block `m`), `linear` (block i ∝ i+1), `onebig` (member 0 holds half); `m` is the mean block, so the blocks total p·m; in alltoallv members i and j exchange block (i+j) mod p both ways (symmetric, as in-place needs) | `uniform` |
 | `inplace` | `1`: `MPI_IN_PLACE` where MPI allows it: the send buffer of allreduce, scan, exscan, reduce_scatter(_block), allgather(v), alltoall(v), the root's send buffer of reduce and gather(v), the root's receive buffer of scatter(v) (and the nonblocking forms); refused for the others | `0` |
 | `p`, `ppn` | sub-communicator size and ranks per node | the whole job |
-| `place` | which local ranks of a node: `nic` (§3.3), `spread`, `compact` | `nic` |
+| `place` | which local ranks of a node: `nic` (§5.3), `spread`, `compact` | `nic` |
 | `nodes` | `OFF[:STRIDE]`: which nodes | `0:1` |
 | `batches`, `target_us` | timed batches; calibration target per batch | 3, 1000 |
 | `sync` | `batch`: calls back to back; `call`: a barrier before each call, each timed alone | `batch` |
 | `check` | `1`: run the operation once on known data before the measurement and verify the result on every rank; `check_err` is the number of wrong elements over all ranks. Every operation with data (not barrier, ibarrier, pingpong), through the measured call, with `counts=` and `inplace=1` (`server/macros/check.def`) | `0` |
-| `cvar.<NAME>` | MPI_T control variable for this request only (§3.5), up to 4 | — |
+| `cvar.<NAME>` | MPI_T control variable for this request only (§5.5), up to 4 | — |
 | `root`, `cache`, `pair`, `tag` | root rank; hot/cold buffer; ping-pong ranks; free text echoed | |
 
 `op=info` returns the job: nodes, ranks per node, hosts, the MPICH version,
@@ -96,7 +185,7 @@ MPICH settings (`MPIR_CVAR_ENABLE_GPU=1`) and its own model.
   This is the target application's pattern. Cold or fresh buffers would
   measure something else and aren't offered.
 
-### 3.2 Measurement
+### 5.2 Measurement
 
 For each request, on the sub-communicator: one untimed call (first-call
 effects such as connection setup), calibration of k calls per batch to
@@ -115,7 +204,7 @@ and the batch-time extremes) is point-to-point on binomial trees, and the
 sub-communicator is created before the request's `cvar.*` are written, so a
 forced algorithm reaches only the measured call.
 
-### 3.3 Rank placement: `place=nic`
+### 5.3 Rank placement: `place=nic`
 
 A sub-communicator with ppn ranks per node must load the NICs as a real
 job with ppn ranks per node would. MPICH (ch4:ofi, one NIC per rank) gives
@@ -133,7 +222,7 @@ mpisrv checks them at startup against MPICH's `MPI_INFO_ENV` keys
 `num_close_nics` / `num_nics_available` and the ranks' core binding, and
 reports mismatches in the info record (`topology_warnings`).
 
-### 3.4 Idle ranks
+### 5.4 Idle ranks
 
 Ranks outside the requested sub-communicator, and all ranks between
 requests, wait for the next request:
@@ -146,15 +235,16 @@ requests, wait for the next request:
   last request's members spin, the others sleep, with a spin-up when a
   member was asleep).
 
-Measuring inside a job that runs more ranks per node than the layout uses
-can still read slower than a real job, whatever the idle mode (§10);
-`busy` is the slowest mode.
+`busy` is the slowest mode. Whatever the idle mode, a layout measured
+inside a job that runs more ranks per node than it uses can read slower
+than a job of the layout's own shape, so a run launches with no more ranks
+per node than its layouts need.
 
-### 3.5 Per-request algorithms (`cvar.*`)
+### 5.5 Per-request algorithms (`cvar.*`)
 
-MPICH main applies writes to its algorithm CVARs at run time since commit
-de0b8e6921 ("coll: read algorithm CVARs through a pointer table"); before,
-it copied them at init. mpisrv writes each `cvar.<NAME>=<value>` on every
+MPICH applies writes to its algorithm CVARs at run time (since commit
+de0b8e6921, "coll: read algorithm CVARs through a pointer table"). mpisrv
+writes each `cvar.<NAME>=<value>` on every
 rank after the request's broadcast (the variables are all-equal scope) and
 restores the old value after the measurement. Rank 0 validates the name
 (MPI_T, no object binding, int or string type) and the value first; a bad
@@ -169,12 +259,12 @@ A build's version string cannot tell whether it has the fix, so the site
 config asserts it with `MPISRV_CVAR_SWITCH=1`; without it, `cvar.*`
 requests are refused rather than silently measuring the default algorithm.
 
-### 3.6 Interactive input
+### 5.6 Interactive input
 
 rank 0 reads stdin unbuffered, so `poll()` sees requests the driver sent
 together; with stdio buffering a batch of requests hung the server.
 
-## 4. The driver (`csel_tuner/server.py`, `bin/collmodel`)
+## 6. The driver (`csel_tuner/server.py`, `bin/collmodel`)
 
 - **Batches.** The driver sends a batch of requests, then reads the replies
   in order. A round trip through the launcher's stdin/stdout forwarding can
@@ -186,15 +276,15 @@ together; with stdio buffering a batch of requests hung the server.
   kills the job.
 - **Re-warm.** After the driver has been idle > 50 ms (model fitting), the
   next batch starts with an untimed 1 MB request: after a pause of a few
-  hundred ms, mid-size messages were measured slow, while small and very
-  large ones were not.
+  hundred ms, mid-size messages measure slow, small and very large ones
+  do not.
 - **Cost.** Node-hours = elapsed time x nodes of the allocation, including
-  launch, driver overhead and fitting (synthetic runs, §9: the replies' wall time).
+  launch, driver overhead and fitting (synthetic runs, §14: the replies' wall time).
 - **Journal and resume.** Every reply is journaled (flushed per batch). The
   builders are deterministic given the measured values and their seed, so a
   new job replays the journal as a cache keyed by request (repeats in
   order) and continues live at the first miss; a line cut by a kill is
-  dropped. Synthetic replies (§9) are drawn from (seed, request,
+  dropped. Synthetic replies (§14) are drawn from (seed, request,
   occurrence), not from call order, so a cut-and-resumed synthetic run
   equals an uninterrupted one exactly (`tests/test_resume.py`).
 - **Resume with fewer algorithms.** An algorithm found broken mid-run (it
@@ -218,7 +308,7 @@ together; with stdio buffering a batch of requests hung the server.
   and Delaunay interpolation; checked against scipy) and Python ≥ 3.6, the
   system Python on some clusters' compute nodes.
 
-## 5. Builder v1: one algorithm (`csel_tuner/single.py`)
+## 7. Sampling one algorithm (v1, `csel_tuner/single.py`)
 
 **Sizes at one layout (GridSampler).** Sizes come from a fixed grid, 4 per
 octave from 1 B to the largest size, so repeats hit the same sizes and a
@@ -240,8 +330,14 @@ S is interpolated linearly in (log2 N, log2 ppn) over the measured layouts
 (a Delaunay triangulation; nearest outside the hull); single-node layouts
 (shared memory only) are interpolated only among themselves. The penalty
 (1 + a s) is largest just above a power of two and vanishes at the next
-one, the form that fitted sweeps over non-power-of-two p best; a(m) is
-fitted by leave-one-out.
+one, the form of sweeps over non-power-of-two p; a(m) is fitted by
+leave-one-out.
+
+PCHIP rather than a learned regressor (a random forest on (N, ppn, m)): it
+needs fewer sizes for the same error, extrapolates past the largest
+measured size with a linear bandwidth tail where a forest repeats its last
+leaf, keeps the model file small, and its inference is a few dozen lines
+that port to C.
 
 **Layout loop.** Start from N in {2, mid, N_max} x ppn in {1, mid,
 ppn_max} plus single-node layouts. Every further layout is first predicted,
@@ -251,18 +347,13 @@ check is a uniformly random unmeasured layout. The random checks' errors
 are the estimate; stop when its median ≤ 5% and p90 ≤ 20%, when it stops
 improving, or at the budget.
 
-The median estimate is the reliable one; the large errors tend to sit at
-a few layouts that a few random draws can miss, so the p90 estimate is
-noisy. How accurate the model can get is bounded by the layout model
-itself.
-
-## 6. Builder v2: all algorithms, for selection (`csel_tuner/multi.py`)
+## 8. Sampling for selection (v2, `csel_tuner/multi.py`)
 
 The aim is the **optimum model**, the fastest algorithm and its time at
 every (N, ppn, m); each algorithm's model only needs to be good where it
 can win.
 
-- **One server**, the algorithm per request (§3.5).
+- **One server**, the algorithm per request (§5.5).
 - **At a layout (MultiSampler):** a coarse pass of every algorithm; an
   algorithm is refined only on size intervals where it comes within 1.3x of
   the best one (a contender); where the best algorithm changes between two
@@ -272,7 +363,7 @@ can win.
   pass: sizes where an algorithm is predicted > 2x slower than the
   predicted best are skipped (while sampling, its curve there is the
   prediction corrected by the measured residuals; the file's curve is the
-  refit of §12.6, a prior of the same kind without the run's order). Random checks
+  refit of §11.6, a prior of the same kind without the run's order). Random checks
   measure everything.
 - **Model (OptimumModel):** one LayoutModel per algorithm; selection =
   argmin of the predicted times.
@@ -280,9 +371,9 @@ can win.
   neighbours' best times plus the fraction of sizes whose winner differs.
 - **Estimate:** at each random check, the regret of the predicted selection
   at the coarse sizes; stop at geomean ≤ 1.02 and p95 ≤ 1.10, a plateau, or
-  the budget. Replay checks this estimate against the true regret.
+  the budget.
 
-## 7. Builder v3: the tree (`csel_tuner/tree.py`, `bin/colltree`)
+## 9. The selection tree (v3, `csel_tuner/tree.py`, `bin/colltree`)
 
 **Input:** the v2 model's predicted log2 T of every algorithm at every
 allowed layout x size. With R[i, a] = log2 T[i, a] - min_b log2 T[i, b] (the
@@ -292,7 +383,7 @@ predicted regret of choosing a at point i):
   split with the largest reduction of their squared deviation), grown to
   1,024 leaves. Splitting on regret directly is myopic: when the best
   algorithm depends on size and comm_size jointly, no single split lowers
-  the regret much, and growth stopped at 4 leaves.
+  the regret much, and growth stops after a few leaves.
 - **Leaves** pick the algorithm with the least summed regret.
 - **Pruning:** weakest link first, to the smallest tree whose predicted
   geomean regret is within `--tol` (0.5%) of the full tree's, never letting
@@ -317,96 +408,15 @@ predicted regret of choosing a at point i):
   pmodels/mpich#8048 (an older one rejects such a file with "unknown
   condition").
 
-## 8. File formats
+## 10. Restricted and compositional algorithms
 
-**Model files** (collmodel/7 text, `*.model`, and collparam/1 for parameter
-models: the only formats the tools read, which may include other model
-files; collmodel/6 converts with `tools/convert_v6.py`, the JSON
-collmodel/3 to /5 with `tools/convert_legacy.py`): see
-[model_file.md](model_file.md) and §15.
-
-**Tuning JSON:** CSEL subtrees, the restriction sets (`name=bcast-intra-0`,
-...), loaded with `MPIR_CVAR_COLL_SELECTION_JSON_FILE`; each replaces MPICH's
-built-in subtree of that name.
-
-## 9. Synthetic runs (`csel_tuner/synthetic.py`)
-
-`collmodel --synthetic` puts `synthetic_server` in place of the server
-(`run_unit.synthetic()`), so that the tool's logic is tested without a
-cluster (usage.md §8). It answers the same requests (`send`, `probe`) and
-bills each reply's wall time times the allocation's nodes; the rest of
-collmodel cannot tell it from a server.
-
-- **Cost models.** A pool of generic curves in the layout (N, ppn) and the
-  size m, chosen so that they cross: `binomial` (latency and bandwidth
-  terms both log p), `scatter_doubling` (log p latency, a constant
-  bandwidth term), `scatter_ring` (latency linear in p) and `pipelined`
-  (log p + k - 1 steps of m / k). Latency and bandwidth have an intra-node
-  part per log2 ppn and a costlier inter-node part per log2 N.
-- **Per algorithm.** An algorithm draws its cost model, its constants and
-  its noise level (lognormal, 0.5–3 %) from (seed, launch kind, op, name):
-  it keeps its curve whichever algorithms a run lists, so models grown over
-  several runs stay consistent. `--synthetic-cost` fixes the cost model.
-- **Parameters.** Each numeric `cvar.*` of a request (a param map's
-  values) draws an optimum θ* per algorithm and multiplies the time by
-  1 + c (log2(θ+1) − log2(θ*+1))², so a calibration has an optimum to
-  find.
-- **Restrictions.** With a catalog, the precheck fails where a `pof2`,
-  `hierarchical` or `MPIDI_CH4_release_gather` restriction does not hold.
-- **Replies.** A reply's noise is drawn from (seed, request, occurrence);
-  `truth()` gives the noise-free time, which the tests use for the exact
-  regret of a model.
-
-## 10. Lessons from measurements
-
-Observations on a large system (MPI_Bcast, ch4:ofi over Slingshot) that
-shaped the design:
-
-- **NIC placement** (§3.3): evenly spaced ranks can overload some NICs;
-  `place=nic` reproduces a real job's NIC load.
-- **Idle cores must spin** (§3.4): sleeping cores make the next requests
-  slow.
-- **Launch with the ranks per node you measure.** Layouts with fewer ranks
-  per node than the launch measured slower than the same layouts run as
-  their own job, at all sizes, whatever the idle ranks did; a launch with
-  fewer ranks per node matched. The cause was not found. The offset was
-  nearly uniform across algorithms, so it moves absolute times more than
-  the choice of algorithm; launching with no more ranks per node than the
-  layouts need avoids it.
-- **Driver pauses** slow the next mid-size requests (§4, re-warm).
-- **The launcher's stdin forwarding** works but costs a round trip per
-  batch (§4, batches).
-- **Compute nodes may lack scipy** (§4): the tools need numpy only.
-- **PCHIP, not random forests.** Along m, PCHIP reached a given median
-  error with far fewer sizes than a random forest, and with a linear
-  bandwidth tail it extrapolates past the largest measured size, which a
-  forest cannot (it repeats its last leaf). Across layouts, the PCHIP layout
-  model predicted unmeasured layouts better than a forest on (N, ppn, m),
-  also with power-of-two features. The model file is orders of magnitude
-  smaller, and its inference is a few dozen lines that port to C.
-- **The selection path can change an algorithm's time.** On a single-node
-  communicator, small bcasts with `release_gather` were consistently faster
-  under MPICH's built-in selection with no file loaded than forced by its
-  CVAR, and slower still when a tuning file selected it, well beyond the
-  repetitions' spread; the launches differed only in the file. On a smaller
-  communicator the three agreed. The cause was not found. Validation
-  therefore times the tuned launch itself, not only the chosen algorithm.
-
-## 11. Restricted algorithms and staged sampling
-
-Status: implemented (`csel_tuner/coll_algo.py`, `restrict.py`, `kinds.py`,
-`stages.py`, `bin/collmodel --catalog / --plan / --max-stage`, mpisrv
-`probe=1` and error replies) for restricted algorithms and for
-compositional ones within and across collectives, tested on synthetic
-runs (§9), in local functional runs and, for bcast, live. A
-compositional algorithm is added to the model (§12) in a later stage of
-the same model file.
-
-Before, the builders chose among the algorithms that have no
-`restrictions` in MPICH's `src/mpi/coll/coll_algorithms.txt`. On a
-single-node communicator MPICH's default instead takes
-`release_gather` (restriction `MPIDI_CH4_release_gather`), which a file of
-unrestricted algorithms then overrides. The plan:
+MPICH's catalog (`src/mpi/coll/coll_algorithms.txt`) restricts some
+algorithms to conditions, e.g. `release_gather` to single-node
+communicators (`MPIDI_CH4_release_gather`), where MPICH's default takes it.
+A tuning file of the unrestricted algorithms alone would override that, so
+the candidates include the restricted algorithms, and the tuning file has
+a subtree per restriction set. Compositional algorithms, which call
+collectives through the selection, are measured in stages.
 
 **Algorithms.** The candidates are all of the op's algorithms, from `--algs`
 or (`--algs all`) from the build's `coll_algorithms.txt` (`--catalog
@@ -418,16 +428,16 @@ parameters, and its restrictions. Parameters stay at their CVAR defaults.
 **Measurements fail instead of falling back.** The server runs with
 `MPIR_CVAR_COLLECTIVE_FALLBACK=error`, so a forced algorithm whose
 restriction fails returns an error instead of silently running `auto`.
-Needs in mpisrv: `MPI_ERRORS_RETURN` on its communicators and an error reply
-for the request (the restriction is a property of the communicator, so all
-members fail together and nothing hangs).
+mpisrv sets `MPI_ERRORS_RETURN` on its communicators and replies with the
+error (the restriction is a property of the communicator, so all members
+fail together and nothing hangs).
 
 **Precheck.** Before sampling a layout, one small request per algorithm;
 an error reply marks the algorithm infeasible there and it is never
 sampled at that layout. The result is the layout's feasible set. This
-relies on condition checks without side effects (MPICH: the release_gather
-condition used to count calls and create shared memory; now it only reads
-state, and the creation happens before the selection).
+relies on condition checks without side effects (MPICH's release_gather
+condition only reads state; its shared memory is created before the
+selection).
 
 **Restriction index.** Restrictions are positive: each names a condition
 that must hold (a restriction that needs a condition false names its own
@@ -448,7 +458,7 @@ algorithm; a failure where it does (for an unrestricted algorithm, any
 failure) is one its restrictions do not explain, and the algorithm is
 **left out**: never selected, in any set, and kept without a fit. The conditions the launch kind decides (`gpu_local`, `gpu_coll`) are
 known before the precheck, and colltree sets a unit's input conditions
-(`inplace`, ...) in all its masks from its variant (§12.3). The model file
+(`inplace`, ...) in all its masks from its variant (§11.3). The model file
 records the bit names. The subtree `<op>-intra-<mask>` serves calls whose
 true conditions are exactly `mask`, written in hex without a prefix
 (`<op>-intra-0` is set 0, written `r0` below), e.g. with the current
@@ -512,9 +522,9 @@ adds the algorithms up to k, with an inner selection file that colltree
 builds from the units' stages below k; it prechecks them (they decide new
 bits, e.g. `hierarchical`, so some layouts move to a new set) and samples
 them at the model's measured layouts against every algorithm there
-(§12.2). colltree then writes the file from the one model (§12.3), and
+(§11.2). colltree then writes the file from the one model (§11.3), and
 where it selects an inner call differently from the file a compositional
-algorithm was measured under, it reports that algorithm as stale (§12.3).
+algorithm was measured under, it reports that algorithm as stale (§11.3).
 
 The **two-stage check** runs on the precheck of a compositional algorithm,
 per inner (collective, communicator) of its own collective: no
@@ -533,7 +543,7 @@ loop there, because their own code changes the call before it selects
 again: `nb` turns it into the nonblocking collective, `buffer_swap` clears
 the gpu_local condition (and is restricted to it). This fits MPICH's planned
 split into a `main` tree for user calls and an `auto` tree for every
-internal call. `main` chooses whether a device call swaps (§12.3); inner calls
+internal call. `main` chooses whether a device call swaps (§11.3); inner calls
 select from `auto` and don't swap, and `buffer_swap` as a leaf of a `gpu_coll`
 subtree still applies to a user's call.
 
@@ -604,31 +614,15 @@ MPICH's default, per restriction set (e.g. single-node / multi-node).
   every layout; with #8048 calls on internal sub-communicators fall back
   silently.
 
-## 12. Incremental models and batch strategies
+## 11. Models over several runs
 
-Status (2026-11-29): implemented (`csel_tuner/variant.py`, `algo_model.py`, `model_file.py`,
-`run_unit.py`, `campaign.py`; `bin/collmodel --model / --layouts / --colls / --launch /
---merge`, `bin/colltree`; collmodel/7 text with includes and merging, §12.5; the structure of the
-model, §15) and tested on synthetic runs and in local functional runs, except a `--refit` command and
-continuing the layout loop when adding (§13).
+A model grows over runs (§2): each run adds algorithms, layouts or units
+at the cost of its own measurements, and the file keeps every measurement
+with its provenance.
 
-**Principle.** Two tools around one model file, and the plan of what to
-measure when outside both:
+### 11.1 The model file: data and fit
 
-- `collmodel` measures algorithms into a model. It reads the existing
-  model to decide where and how densely to sample, so an algorithm can be
-  added, or an existing one refined on more layouts, at the cost of the new
-  measurements only.
-- `colltree` turns a model into a tuning file. It measures nothing and runs
-  in seconds, so it can be
-  rerun with other settings at will.
-- A **batch strategy** (which algorithms, collectives and layouts, in which
-  jobs, within which node-hours) is a sequence of calls to the two tools
-  and a validation (§12.4).
-
-### 12.1 The model file: data and fit
-
-One variant of a model file ([model_file.md](model_file.md), §15) holds, per algorithm, two
+One variant of a model file ([model_file.md](model_file.md), §13) holds, per algorithm, two
 independent parts (either may be empty):
 
 - **`data`**, the source of truth: every measurement as a record (op,
@@ -640,9 +634,9 @@ independent parts (either may be empty):
   restriction bit names by index; and each inner selection file by content
   hash, with its content (tens of kB).
 - **`fit`**, derived: the per-algorithm curves and penalty of the layout
-  models (§5), a function of `data` (`algo_fit.refit`, §12.6) that the file
+  models (§7), a function of `data` (`algo_fit.refit`, §11.6) that the file
   caches. collmodel writes every unit's curves as refit(data), and blocks of
-  a variant with measurements of their own refit when they merge (§12.5); a
+  a variant with measurements of their own refit when they merge (§11.5); a
   `collmodel --refit` command is not there yet.
 
 **Growth anchors** (`collmodel --growth-anchors`) are records of a fixed
@@ -667,7 +661,7 @@ sampler keeps retrying a timed-out batch: there a point is needed for the
 curve, and a hang is more likely a fault than a cost.
 
 *Alternative, not adopted for now:* store only `data` and fit on load. The
-fit is a function of the data and the fitter version (§12.6: per-layout
+fit is a function of the data and the fitter version (§11.6: per-layout
 PCHIP, the cross-layout prior and the penalty a(m): seconds, less than
 building the tree), and fitting from measured points would free it from the
 4-per-octave grid, which now fixes the size resolution of crossovers and
@@ -675,7 +669,7 @@ thresholds at one grid step (about 19%); off-grid sizes could bracket a jump
 to a few bytes. The cost is a refit in every tool that reads the model, so
 the file keeps the fit as a cache.
 
-The **journal** stays a per-job crash log for `--resume` (§4) and audit,
+The **journal** stays a per-job crash log for `--resume` (§6) and audit,
 one per unit when a run has several. At the end of a job its measurements
 are in `data`; a job killed before that continues with `--resume`, and
 nothing reads a journal for sampling decisions. A journal is unsuited for
@@ -687,12 +681,12 @@ table with provenance is what sampling and fitting need, and one file is
 also what moves between clusters and kits. Existing collmodel/3 models
 convert from their journals (`tools/convert_legacy.py`).
 
-### 12.2 collmodel: measure into a model
+### 11.2 collmodel: measure into a model
 
 `bin/collmodel --model M.json [--algs A,B] [--layouts ...]
 [--inner-selection F.json] [budget, stop]` creates M or adds to it.
 
-- **Sampling from the whole model.** Pruning (§6) compares a candidate's
+- **Sampling from the whole model.** Pruning (§8) compares a candidate's
   predicted time with the predicted best of every algorithm already in the
   model and allowed at the layout; refinement covers crossovers with old
   algorithms too. Adding an algorithm cannot make old pruning wrong: the
@@ -704,7 +698,7 @@ convert from their journals (`tools/convert_legacy.py`).
   comparison is between measured curves; it may stop early on layouts
   where it is nowhere near the best.
 - **Refining existing algorithms.** New layouts (`--layouts`, or the
-  layout loop of §5 continuing) get every allowed algorithm, pruned against
+  layout loop of §7 continuing) get every allowed algorithm, pruned against
   the prediction; their measurements merge into `data` and the fit is
   redone. The layouts may lie beyond the model's, up to the job's allocation,
   so a model grows over job sizes and each size pays only for its new N. The
@@ -714,7 +708,7 @@ convert from their journals (`tools/convert_legacy.py`).
 - **Incremental precheck.** Only (algorithm, layout) pairs without a
   precheck record are probed. Restriction bits are matched by name: a
   catalog that appends conditions is compatible (old masks keep their
-  meaning, §11), a renamed or removed one is an error. An algorithm with a
+  meaning, §10), a renamed or removed one is an error. An algorithm with a
   new restriction moves the layouts where it runs to a new mask; that set
   holds the old algorithms' data for those layouts plus the new one.
 - **Anchors.** Each job remeasures a few points of the predicted best at
@@ -723,29 +717,29 @@ convert from their journals (`tools/convert_legacy.py`).
   reported and kept, not corrected; a large one asks for remeasuring rather
   than mixing.
 - **Compositional algorithms** are measured with `--inner-selection`
-  loaded (§11), and their records carry that file's hash. No `auto`
+  loaded (§10), and their records carry that file's hash. No `auto`
   candidate is needed: smp's curves compete directly with the other
-  algorithms'. The two-stage check of §11 still runs on the precheck.
+  algorithms'. The two-stage check of §10 still runs on the precheck.
 - **Stop** by the regret estimate of the whole model, the budget, a
   deadline or SIGTERM, as now. `--resume` within a job is unchanged.
 - **Units.** A run measures one or more units, each a collective in one
-  variant (its input conditions, §11) and launch kind, named by its tags:
+  variant (its input conditions, §10) and launch kind, named by its tags:
   `coll`, `variant`, `datatype`, `launch` and, for the v-collectives,
   `counts`. `--colls COLL[:all|:inplace=..+counts=..],...` and `--launch
   host,gpu` list them; they run one after another, one server launch per
   launch kind, each unit with its own journal, budget (`--budget-h`) and a
   `done` record, so `--resume` skips finished units and a killed job loses
   at most the unit in progress. All go into one `--out` file, which keeps
-  its other units and includes the `--model` file (§12.5); `--merge`
+  its other units and includes the `--model` file (§11.5); `--merge`
   combines files from split jobs into one self-contained file (a unit in
   two files must be the same).
 - **Leaf parameters.** mpisrv's info record lists the global int and enum
   CVARs; each algorithm with `extra_params` records the values of its
   parameters' CVARs (model_file.md), which colltree writes into the leaves.
 
-### 12.3 colltree: models to one file
+### 11.3 colltree: models to one file
 
-- **Sets** from the model's layout masks, as §11; subtrees built in order
+- **Sets** from the model's layout masks, as §10; subtrees built in order
   of increasing mask, so every subset exists before its supersets; r0 is
   always built (the run-time fallback of the dispatch).
 - **Candidates of set S:** each algorithm allowed in S as a leaf, and
@@ -777,11 +771,11 @@ convert from their journals (`tools/convert_legacy.py`).
   that subtree uses (only where it has them all). Where no variant is free
   of input conditions (the reductions measure builtin commutative ops), the
   one with the fewest builds r0 from its unrestricted algorithms: the
-  run-time fallback of user ops (§11). Two units with the same input
+  run-time fallback of user ops (§10). Two units with the same input
   conditions (e.g. differing in `counts` only) are refused. colltree lists
   the variants without a unit, those not measured by design and those
   missing, with the subtree their calls reach.
-- **Sizes.** The size splits use `msg_size` (§7); collectives without a
+- **Sizes.** The size splits use `msg_size` (§9); collectives without a
   message size the same on every rank build trees without size splits.
 - **Several memory kinds, one file.** Host and device buffers have their
   own model each, because an algorithm's cost on device buffers says
@@ -823,7 +817,7 @@ convert from their journals (`tools/convert_legacy.py`).
     may have no buffer to query), and refuses a file that splits on it there. They
     have no device subtrees: their device model only serves the swap choice.
 
-### 12.4 Batch strategies
+### 11.4 Batch strategies
 
 What a strategy weighs: node-hours and queue limits (job length, nodes per
 job), the collectives, variants and launch kinds to cover, how complete
@@ -832,7 +826,7 @@ the algorithm set must be, the allocation sizes, and when to validate.
 The tools support one run over many units up to a stage (`--max-stage`) or
 a launch kind, and any split of that run: the unit of splitting is (coll,
 variant, launch, algorithm set). The only ordering that matters is the
-stage order of §11: a stage-k algorithm needs the trees of the units'
+stage order of §10: a stage-k algorithm needs the trees of the units'
 stages below k, built by colltree from the model so far. Everything else is
 stage 1 and independent. Examples:
 
@@ -845,16 +839,17 @@ stage 1 and independent. Examples:
 - **Remeasure:** after a staleness report or a large anchor drift.
 - **Enhancement runs:** when MPICH gains a narrow restrictive condition for
   a common case the variants leave out (a vector datatype, a specific op,
-  §11), a later run adds the algorithms that need it to the units it
+  §10), a later run adds the algorithms that need it to the units it
   concerns.
 
 For now strategies are a usage guide written for an AI to turn into an
 execution plan (the repo's batch skill); an orchestration tool may follow
-once they settle. Validation stays part of every strategy: the same
-algorithm can cost differently by how it is selected (§10), which no model
-of forced measurements predicts.
+once they settle. Validation stays part of every strategy: an algorithm's
+time can depend on how it is selected (forced by its CVAR, chosen by a
+tuning file's leaf, or by MPICH's built-in selection), which no model of
+forced measurements predicts, so validation times the tuned launch itself.
 
-### 12.5 Includes and merging: a run adds only what it measured
+### 11.5 Includes and merging: a run adds only what it measured
 
 A campaign grows step by step: an initial run over the whole collection,
 then reruns or expansions of a few collectives or algorithms, then param
@@ -900,7 +895,7 @@ are kept small on purpose:
   the include lines; `--merge` is the one way to flatten, for a
   self-contained file to archive or hand over.
 
-### 12.6 The fit is a function of the data
+### 11.6 The fit is a function of the data
 
 While sampling, a builder gives a layout's curve a **prior**: the
 cross-layout prediction from the layouts measured before it in that run,
@@ -934,38 +929,7 @@ its last point by the slope of its last pieces, which can fall below the
 algorithm that actually wins there. A model converted from an
 older format keeps the curves it had until a run writes the unit again.
 
-## 13. Limitations and next steps
-
-- **Incremental models** (§12): no `--refit` command yet; adding to a
-  model samples the given algorithms at the measured layouts and the given
-  `--layouts`, but does not continue the layout loop (risk and random
-  checks, the regret estimate) on its own.
-- **Compositional algorithms across collectives** (allreduce smp, nb): the
-  staleness check covers them when colltree builds the inner collective's
-  tree in the same output; collmodel's two-stage check does not, it only
-  checks that the loaded file has their trees.
-- **GPU buffers**: one rank per GPU (or tile) only, warm buffers only, no
-  mixed host/device buffers. `check=1` and a check of reductions on device
-  buffers are not there yet. Placement keeps the host `place` modes, and
-  whether tile/GPU placement needs one of its own is open.
-- **Count patterns of the v-collectives** (`counts=uniform|linear|onebig`)
-  are units of their own, but no condition tells them apart at run time:
-  colltree takes one of them per collective (`--unit`).
-- **Extrapolation beyond the allocation** (N > N_max) is not modeled: the
-  tree's last branch covers it. Growth anchors (§12.1) record the data
-  for growth fits; `csel_tuner/growth.py` turns them into coarse classes
-  (the exponent of t in p per size band, linear or logarithmic), and
-  `colltree --guard-above` uses the classes to replace linear-growth leaves
-  above the sampled comm size. Finer growth (k log_k p, effects that show
-  only at large p) needs cost models per algorithm.
-- The v1 p90 error estimate is unreliable (few random checks).
-- **Algorithm parameters** (§14): one rule (circ_graph's chunk_size and
-  q_len). A map is part of a measured algorithm's identity (its key, §15);
-  MPICH loading a map itself is not there yet.
-- **Auto algorithms** (§15): the model holds them (MPICH's selection with a
-  tree, as a coll_algo), but no strategy measures them yet.
-
-## 14. Algorithm parameters: param maps
+## 12. Algorithm parameters: param maps
 
 Many algorithms have parameters (`extra_params` in the catalog), and their
 best values depend on the layout and the message size. Parameter tuning is
@@ -1041,12 +1005,12 @@ the others.
 **Measuring at the map.** collmodel `--param-map` sets, in every request of
 a mapped algorithm, its parameter CVARs (`MPIR_CVAR_<COLL>_<cvar_param>`,
 as MPICH's gen_coll.py names them) to theta\*(p, m), through mpisrv's
-per-request `cvar.*` (§3.5).
+per-request `cvar.*` (§5.5).
 The algorithm is already forced by its CVAR there, so the parameters take
 the same path; the alternative, MPICH evaluating a loaded map itself for a
 forced algorithm, needs a hook in MPICH and can replace this later without
 changing the model. The map is part of the algorithm's identity (its key,
-`map=rule@hash`, §15); the journal checks it on `--resume`; a model with a
+`map=rule@hash`, §13); the journal checks it on `--resume`; a model with a
 map keeps measuring at
 it, and another map for the same algorithm is refused (re-tuning needs a new
 model, since the old measurements ran at the old theta). The curves are
@@ -1064,11 +1028,7 @@ chunk to the pool cell (`MPIR_CVAR_CIRC_GRAPH_CHUNK_SIZE`), so a cap C above
 the cell acts as the cell; algoparam measures each such schedule once and
 collmodel warns.
 
-## 15. The structure of a model: variants, algorithms, identities
-
-Status (2026-11-29): implemented (`csel_tuner/variant.py`, `algo_model.py`,
-`coll_algo.py`, `algo_params.py`, `model_file.py`; the run layer in
-`run_unit.py` and `campaign.py`).
+## 13. The structure of a model: variants, algorithms, identities
 
 ```
 model file                 a file of variants; load/save only (model_file.py)
@@ -1087,10 +1047,10 @@ the v-collectives, the count pattern. These are the tags of a variant. How
 a tool uses a condition (a dispatch key in the tree, a set condition, only
 provenance) is a separate choice that does not change the storage.
 Layout conditions (single node, pof2, hierarchical, ...) are not variants:
-they hold at some layouts of one model and form its restriction sets (§11).
+they hold at some layouts of one model and form its restriction sets (§10).
 A `select_variant` holds the selection models (`algo_model`), with the
 masks per layout from the prechecks; a `param_variant` the parameter models
-(`algo_param_model`) of a calibration (§14).
+(`algo_param_model`) of a calibration (§12).
 
 **An algorithm's identity is a coll_algo.** A catalog algorithm with
 another theta (its leaf parameters: a point, or a param map theta\*(p, m)),
@@ -1142,3 +1102,61 @@ runs when it ends. A job of the variant keeps the facts of an execution
 (hosts, library, start, end); the settings it ran with are the run's
 (`unit_record.settings`).
 
+## 14. Synthetic runs (`csel_tuner/synthetic.py`)
+
+`collmodel --synthetic` puts `synthetic_server` in place of the server
+(`run_unit.synthetic()`), so that the tool's logic is tested without a
+cluster (usage.md §8). It answers the same requests (`send`, `probe`) and
+bills each reply's wall time times the allocation's nodes; the rest of
+collmodel cannot tell it from a server.
+
+- **Cost models.** A pool of generic curves in the layout (N, ppn) and the
+  size m, chosen so that they cross: `binomial` (latency and bandwidth
+  terms both log p), `scatter_doubling` (log p latency, a constant
+  bandwidth term), `scatter_ring` (latency linear in p) and `pipelined`
+  (log p + k - 1 steps of m / k). Latency and bandwidth have an intra-node
+  part per log2 ppn and a costlier inter-node part per log2 N.
+- **Per algorithm.** An algorithm draws its cost model, its constants and
+  its noise level (lognormal, 0.5–3 %) from (seed, launch kind, op, name):
+  it keeps its curve whichever algorithms a run lists, so models grown over
+  several runs stay consistent. `--synthetic-cost` fixes the cost model.
+- **Parameters.** Each numeric `cvar.*` of a request (a param map's
+  values) draws an optimum θ* per algorithm and multiplies the time by
+  1 + c (log2(θ+1) − log2(θ*+1))², so a calibration has an optimum to
+  find.
+- **Restrictions.** With a catalog, the precheck fails where a `pof2`,
+  `hierarchical` or `MPIDI_CH4_release_gather` restriction does not hold.
+- **Replies.** A reply's noise is drawn from (seed, request, occurrence);
+  `truth()` gives the noise-free time, which the tests use for the exact
+  regret of a model.
+
+## 15. Limitations and next steps
+
+- **Incremental models** (§11): no `--refit` command yet; adding to a
+  model samples the given algorithms at the measured layouts and the given
+  `--layouts`, but does not continue the layout loop (risk and random
+  checks, the regret estimate) on its own.
+- **Compositional algorithms across collectives** (allreduce smp, nb): the
+  staleness check covers them when colltree builds the inner collective's
+  tree in the same output; collmodel's two-stage check does not, it only
+  checks that the loaded file has their trees.
+- **GPU buffers**: one rank per GPU (or tile) only, warm buffers only, no
+  mixed host/device buffers. `check=1` and a check of reductions on device
+  buffers are not there yet. Placement keeps the host `place` modes, and
+  whether tile/GPU placement needs one of its own is open.
+- **Count patterns of the v-collectives** (`counts=uniform|linear|onebig`)
+  are units of their own, but no condition tells them apart at run time:
+  colltree takes one of them per collective (`--unit`).
+- **Extrapolation beyond the allocation** (N > N_max) is not modeled: the
+  tree's last branch covers it. Growth anchors (§11.1) record the data
+  for growth fits; `csel_tuner/growth.py` turns them into coarse classes
+  (the exponent of t in p per size band, linear or logarithmic), and
+  `colltree --guard-above` uses the classes to replace linear-growth leaves
+  above the sampled comm size. Finer growth (k log_k p, effects that show
+  only at large p) needs cost models per algorithm.
+- The v1 p90 error estimate is unreliable (few random checks).
+- **Algorithm parameters** (§12): one rule (circ_graph's chunk_size and
+  q_len). A map is part of a measured algorithm's identity (its key, §13);
+  MPICH loading a map itself is not there yet.
+- **Auto algorithms** (§13): the model holds them (MPICH's selection with a
+  tree, as a coll_algo), but no strategy measures them yet.
