@@ -27,7 +27,7 @@ def model(v, name, info=None, tree=None):
         keys["restrictions"] = ",".join(info["restrictions"])
     if info.get("inner"):
         keys["inner"] = ",".join(info["inner"])
-    theta = param_map.from_dict(name, info["param_map"]) if info.get("param_map") else info.get("params")
+    theta = param_map.from_dict(name, info["param_map"], v.coll) if info.get("param_map") else info.get("params")
     entry = catalog_entry(v.coll, name, keys)
     inner = coll_algo.auto(v.coll, tree) if tree and entry.inner else None
     return v.model(coll_algo(entry, theta, inner))

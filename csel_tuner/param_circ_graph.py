@@ -21,9 +21,25 @@ GRID = {"F": [1 << k for k in range(11, 16)], "A": [1 << k for k in range(10, 17
 # the collectives of a family share the rule's structure and, by default, its constants
 FAMILY = {"bcast": "bcast", "ibcast": "bcast", "allgather": "bcast", "reduce": "reduce", "allreduce": "reduce"}
 DEFAULT_CHUNK = 128 * K         # MPICH's default, the baseline of the fit report
+ALGS = {(op, "circ_graph"): {} for op in FAMILY}
+CONSTS = set(DEFAULTS)
 
 
-def consts_for(op, **consts):
+def params(op, alg):
+    return list(zip(PARAMS, CVAR_PARAMS))
+
+
+def family(op, alg):
+    return FAMILY.get(op)
+
+
+def validate(op, alg, c):
+    missing = set(DEFAULTS) - set(c)
+    if missing:
+        raise ValueError("param map circ_graph: constants %s missing" % ", ".join(sorted(missing)))
+
+
+def consts_for(op, alg=None, scope=None, **consts):
     if op not in FAMILY:
         raise ValueError("%s: no circ_graph rule for this collective (%s)" % (op, ", ".join(FAMILY)))
     return dict(DEFAULTS, P2=int(FAMILY[op] == "bcast"), **consts)
@@ -43,12 +59,12 @@ def qlen(c, m):
     return np.where(np.asarray(m, float) >= c["Mq"], c["Qb"], c["Q"])
 
 
-def theta(c, p, m):
+def theta(c, op, alg, p, m, ppn=None):
     return {"chunk_size": chunk(c, p, m).astype(np.int64),
             "q_len": np.broadcast_to(qlen(c, m), np.shape(m)).astype(np.int64)}
 
 
-def describe(c):
+def describe(c, op=None, alg=None):
     p2 = "p <= 2: 0 (one block); " if c.get("P2") else ""
     return (f"chunk_size = {p2}m <= {size_str(c['M0'])}: max({size_str(c['F'])}, m/{c['D']}); "
             f"else clamp(pow2(sqrt({size_str(c['A'])} m)), {size_str(c['Fb'])}, {size_str(c['C'])}); "
@@ -105,7 +121,7 @@ def chunk_row(m, lo_small=1 * K, lo_large=4 * K, small=64 * K):
     return out
 
 
-def calibrate(ctx, op, fixed, args):
+def calibrate(ctx, op, alg, scope, fixed, args):
     c0 = consts_for(op, **fixed)
     cell = (ctx.cvar_values or {}).get("MPIR_CVAR_CIRC_GRAPH_CHUNK_SIZE")
     if cell:
@@ -122,7 +138,7 @@ def calibrate(ctx, op, fixed, args):
     qlens = [int(x) for x in args.qlen.split(",")] if args.qlen else []
     qat = args.qlen_at or ("NxP:16M,64M" if ctx.nodes > 1 else "1xP:16M,64M")
     if qlens:
-        consts, _, _ = fit(op, ctx.measurements, {k: v for k, v in fixed.items() if k != "Qb"}, args)
+        consts, _, _ = fit(op, alg, scope, ctx.measurements, {k: v for k, v in fixed.items() if k != "Qb"}, args)
         for lay, sizes in parse_rows(qat, ctx.nodes, ctx.ppn):
             for m in sizes:
                 c = int(chunk(consts, lay[0] * lay[1], m))
@@ -226,7 +242,7 @@ def fit_qlen(qcells, consts, tol=0.03):
     return qb, {"cells": len(cs), "geomean": {str(q): round(v, 3) for q, v in gm.items()}, "Qb": qb}
 
 
-def fit(op, measurements, fixed, args):
+def fit(op, alg, scope, measurements, fixed, args):
     pct = getattr(args, "pct", 98)
     base = consts_for(op, **fixed)
     cells, qcells = cells_of(measurements, base["Q"])

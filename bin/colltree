@@ -839,8 +839,11 @@ def main(argv=None):
         if pm is None or isinstance(o, tuple):
             return None
         idx = node.idx
-        th = pm.theta_arrays(X["p"][idx], X["m"][idx])
+        th = pm.theta_arrays(X["p"][idx], X["m"][idx], X["ppn"][idx])
         labels = list(zip(*(th[k].tolist() for k in pm.params)))
+        # a map with a constant set per node scope splits on num_nodes; one that needs ppn (the
+        # radix rule's topology model) also on ppn
+        lfs = fs + [f for f in (["N", "ppn"] if pm.needs_ppn else []) if f not in fs]
         key = "algorithm=" + m.leaf(o)
         base, force = {}, override.get(o, {})
 
@@ -849,13 +852,13 @@ def main(argv=None):
         st = mapped.setdefault((m.op, m.mem, o), [0, 0, set()])
         st[0] += 1
         st[2] |= set(labels)
-        sub = label_tree({f: X[f][idx] for f in fs}, labels, fs)
+        sub = label_tree({f: X[f][idx] for f in lfs}, labels, lfs)
         if sub is None:
             return leaf_of(labels[0])
         kinds = sorted(set(labels))
-        wrong = sum(kinds[select(sub, {f: X[f][i] for f in fs})] != lab for i, lab in zip(idx, labels))
+        wrong = sum(kinds[select(sub, {f: X[f][i] for f in lfs})] != lab for i, lab in zip(idx, labels))
         if wrong:
-            print(f"warning: {m.op} {o}: theta not separable on {','.join(fs)} at {wrong} points; their "
+            print(f"warning: {m.op} {o}: theta not separable on {','.join(lfs)} at {wrong} points; their "
                   "leaves take their neighbours' theta", file=sys.stderr)
         st[1] += 1
         return json_tree(sub, kinds, lambda lab: (key, leaf_of(lab)[key]), names)
