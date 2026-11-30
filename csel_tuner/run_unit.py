@@ -506,7 +506,7 @@ def live(a, shared=None):
             m = 0
         if alg in min_count:
             m = max(m, elem * (1 << ((n * ppn).bit_length() - 1)))
-        theta = a.maps[alg].req_cvars(a.op, n * ppn, m) if alg in a.maps else {}
+        theta = a.maps[alg].req_cvars(a.op, n * ppn, m, ppn) if alg in a.maps else {}
         return dict(op=a.op, m=m, p=n * ppn, ppn=ppn, batches=a.batches, sync=a.sync, **counts, **sel(alg), **theta)
 
     def retrying(call):
@@ -576,7 +576,7 @@ def synthetic(a):
         counts["inplace"] = 1
 
     def make_req(n, ppn, alg, m):
-        theta = a.maps[alg].req_cvars(a.op, n * ppn, m) if alg in a.maps else {}
+        theta = a.maps[alg].req_cvars(a.op, n * ppn, m, ppn) if alg in a.maps else {}
         return dict(op=a.op, alg=alg, m=m, p=n * ppn, ppn=ppn, batches=a.batches, **counts, **theta)
     meta = {"synthetic": {"seed": a.seed, "costs": costs}}
     return srv.send, make_req, srv.probe, layouts, sizes, nodes, ppn_max, max(sizes), meta, None

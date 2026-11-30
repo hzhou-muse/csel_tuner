@@ -583,7 +583,7 @@ def _finish_algo(v, a, grid, trees, fail):
         elif "map" in args:
             if a["map"] is None:
                 fail("%s: map=%s without its map line" % (name, args["map"]))
-            theta = param_map.from_dict(name, a["map"])
+            theta = param_map.from_dict(name, a["map"], v.coll)
         elif a["map"] is not None:
             fail("%s: a map line without map= in its key" % name)
         inner = None
@@ -592,7 +592,7 @@ def _finish_algo(v, a, grid, trees, fail):
         algo = coll_algo(entry, theta, inner)
         if a["fit_map"] is not None:                   # a parameter model's fit
             try:
-                pm = param_map.from_dict(name, a["fit_map"])
+                pm = param_map.from_dict(name, a["fit_map"], v.coll)
             except ValueError:
                 pm, stale = None, a["fit_map"]
             a["fit"] = pm

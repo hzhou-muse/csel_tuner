@@ -122,3 +122,58 @@ class synthetic_server:
         ok = self.runs(req["alg"], req["p"] // req["ppn"], req["ppn"], bool(req.get("inplace")))
         return {"status": "ok" if ok else "error", "msg": "" if ok else "synthetic: restriction does not hold",
                 "wall_us": 0.0}
+
+
+# ---- a parameter calibration server (bin/algoparam --synthetic) --------------------------------
+#
+# The time of a theta is a base curve times a penalty for each parameter away from a truth map's
+# theta at the same point: 1 + 0.1 |log2(v + 1) - log2(t + 1)| for numbers (k >= p acts as p, a
+# chunk >= m as one block), 1.3 for another category. The truth is the best theta at every point,
+# so a calibration that recovers it scores regret 1 on its cells.
+
+BLOCK_OPS = {"allgather", "iallgather", "iallgatherv", "allgatherv", "alltoall", "ialltoall", "gather", "igather",
+             "scatter", "iscatter", "reduce_scatter_block", "ireduce_scatter_block"}
+
+
+class param_server:
+    def __init__(self, op, truth, nodes, ppn, max_m, seed=0, sigma=0.0):
+        self.op, self.truth, self.seed, self.sigma = op, truth, seed, sigma
+        self.max_m = max_m
+        blocks = int(op in BLOCK_OPS)
+        self.world = {"nodes": nodes, "min_ppn": ppn, "world_size": nodes * ppn, "max_m": max_m, "cvar_switch": 1,
+                      "cvar_values": {}, "library": "synthetic", "hosts": ["synthetic"] * nodes,
+                      "colls": {op: {"layout": "comm", "elem": 8, "sbuf_p": blocks, "rbuf_p": blocks}}}
+        self.cmd = ["synthetic", "param", truth.rule, truth.hash]
+
+    def time(self, req):
+        p, ppn, m = req["p"], req["ppn"], req["m"]
+        t = (1 + math.log2(p)) * (1 + m / 1e4)
+        best = self.truth.req_cvars(self.op, p, m, ppn)
+        for key, want in best.items():
+            v = req.get(key, want)
+            if isinstance(want, str) or isinstance(v, str):
+                t *= 1.0 if str(v) == str(want) else 1.3
+                continue
+            v, want = float(v), float(want)
+            if key.endswith("KVAL"):
+                v, want = min(v, p), min(want, p)
+            if "CHUNK" in key:
+                v, want = (m if v <= 0 or v >= m else v), (m if want <= 0 or want >= m else want)
+            t *= 1 + 0.1 * abs(math.log2(v + 1) - math.log2(want + 1))
+        if self.sigma:
+            rng = rng_of(self.seed, json.dumps(req, sort_keys=True))
+            t *= math.exp(rng.normal(0, self.sigma))
+        return t
+
+    def measure(self, **req):
+        t = self.time(req)
+        return {"status": "ok", "t_us": [t] * 3, "wall_us": SETUP_US + 3 * t}
+
+    def measure_many(self, reqs):
+        return [self.measure(**r) for r in reqs]
+
+    def warmup(self, op, **layout):
+        return None
+
+    def close(self, wait=30):
+        return None
