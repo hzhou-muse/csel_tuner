@@ -5,7 +5,7 @@
 subcode: _autoload
     $include stdio, stdlib, string
     $define(TAG_LEN) 64
-    $define(MAX_CVARS) 4
+    $define(MAX_CVARS) 8
     $define(CVAR_LEN) 64
     # OP_COLL: a measurement of the operation named coll (colls/), whose
     # layout kind (LAYOUT_*) parse copies into layout
@@ -129,7 +129,7 @@ fncode: parse(char *line, struct req *rq): const char *
         $if !cvar_switch
             return "cvar.* needs an MPICH that applies CVAR writes at run time (MPISRV_CVAR_SWITCH=1)"
         $if rq->ncvar == MAX_CVARS
-            return "at most 4 cvar.* per request"
+            return "at most 8 cvar.* per request"
         $for k=0:rq->ncvar
             $if !strcmp(rq->cvar_name[k], tok + 5)
                 return "cvar given twice"
