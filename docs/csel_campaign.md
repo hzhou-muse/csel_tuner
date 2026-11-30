@@ -166,9 +166,12 @@ merges later) and copy the plan into the run's `run.sh` as a comment.
 
 ### 3.3 Calibrate parameterized algorithms
 
-circ_graph's `chunk_size` and `q_len` depend on the message size and the
-communicator; `algoparam` fits them once per family and launch kind, on the
-largest allocation the file serves (usage.md §6.8):
+circ_graph's `chunk_size` and `q_len`, the rings' chunk, the trees' type,
+radix and chunk, and the radix algorithms' k depend on the message size and
+the communicator; `algoparam` fits them once per family (circ_graph) or
+blocking algorithm (the others, which also write their nonblocking twins)
+and launch kind, on the largest allocation the file serves (usage.md §6.8;
+which layouts, sizes and repeats: param_maps.md §3):
 
 ```sh
 C=$T/calib/circ_graph-20261201; mkdir -p $C
@@ -178,7 +181,16 @@ bin/algoparam --op allreduce --also reduce --catalog $CAT --site mysite --nodes 
     --out $C/cg.model --log $C/allreduce_host.log
 bin/algoparam --op bcast --also ibcast,allgather --launch gpu --catalog $CAT --site mysite --nodes 8 --ppn 4 \
     --out $C/cg.model --log $C/bcast_gpu.log
+for a in bcast:tree bcast:pipelined_tree allreduce:tree ireduce:tsp_tree ibcast:tsp_ring ireduce:tsp_ring \
+         allreduce:recexch allgather:recexch_doubling allgather:k_brucks alltoall:k_brucks igather:tsp_tree \
+         iscatter:tsp_tree ibcast:tsp_scatterv_allgatherv; do
+    bin/algoparam --op ${a%:*} --alg ${a#*:} --catalog $CAT --site mysite --nodes 8 --ppn 64 \
+        --out $C/cg.model --log $C/${a/:/_}_host.log
+done
 ```
+
+Before the maps go into a run, score them at held-out layouts
+(param_maps.md §4) and keep that report with the calibration.
 
 `cg.model` is a collparam/1 file with a unit per collective and launch
 kind (an existing file keeps its other units). Read the regret algoparam
