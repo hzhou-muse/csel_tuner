@@ -260,7 +260,7 @@ def walk(obj, x):
                 ok = (x["pof2"] > 0.5) == (key == "pof2")
             else:
                 name, t = key.rstrip(")").split("(")
-                ok = x[{"comm_size": "p", "msg_size": "m"}[name]] <= int(t)
+                ok = x[{"comm_size": "p", "msg_size": "m", "num_nodes": "N", "ppn": "ppn"}[name]] <= int(t)
             if ok:
                 obj = sub
                 break
@@ -293,6 +293,68 @@ def test_colltree_leaves():
                 assert params == pm.theta(n * q, size), (n, q, size, params)
                 seen.add(params["chunk_size"])
     assert len(seen) >= 3, seen          # several theta regions, split inside circ_graph's leaves
+
+
+
+def scoped_unit(op, alg, pm):
+    u = param_variant(dict(default_tags(op, "host"), alg=alg), LAYS, {"N": [1, 2], "ppn": [1, 4], "m": [1, 4 * M]})
+    x = u.model(coll_algo(catalog_entry(op, alg, {})))
+    x.fit = pm
+    return u
+
+
+def test_collmodel_synthetic_scoped_map():
+    # maps with a constant set per node scope: every request of a mapped algorithm carries the theta
+    # of its layout's scope (and ppn); two mapped algorithms of one collective in one file
+    from helpers import load, synthetic
+    with tempfile.TemporaryDirectory() as tmp:
+        g, m, log = (os.path.join(tmp, x) for x in ("maps.model", "m.model", "j.log"))
+        maps = {alg: param_map.default("bcast", alg) for alg in ("tree", "pipelined_tree")}
+        model_file.save(g, [scoped_unit("bcast", alg, pm) for alg, pm in maps.items()])
+        assert {alg: pm.hash for alg, pm in load_maps(g, "bcast", "host").items()} == \
+            {alg: pm.hash for alg, pm in maps.items()}
+        synthetic("--algs", "binomial,tree,pipelined_tree", "--param-map", g, "--nodes", "4", "--ppn", "8",
+                  "--budget-node-h", "0.02", "--log", log, "--out", m)
+        for alg, pm in maps.items():
+            assert named(load(m), alg).algo.theta.hash == pm.hash
+        reqs = [json.loads(x)["req"] for x in open(log) if '"req"' in x]
+        seen = set()
+        for alg, pm in maps.items():
+            mine = [r for r in reqs if r["alg"] == alg and not r.get("probe")]
+            assert mine and all(theta_of_req(r, "bcast", pm) == pm.theta(r["p"], r["m"], r["ppn"]) for r in mine)
+            seen |= {r["p"] == r["ppn"] for r in mine}
+        assert seen == {True, False}            # both node scopes measured
+
+
+def test_colltree_scoped_leaves():
+    # a leaf of a scoped map splits on num_nodes where the scopes' theta differ
+    ct = tool("colltree")
+    pm = param_map.default("bcast", "pipelined_tree")
+    algs = {"binomial": {}, "pipelined_tree": {"param_map": pm.to_dict()}}
+    m = variant("bcast", TLAYS, {"N": [1, 4], "ppn": [1, 4], "m": [1, SIZES[-1]]}, [], algorithms=algs)
+    m.masks = {lay: 0 for lay in TLAYS}
+    s = np.array(SIZES, float)
+    for lay in TLAYS:
+        p = lay[0] * lay[1]
+        named(m, "binomial").set_curve(lay, np.log2(1 + np.log2(p) * (1 + s / 1e3)), SIZES)
+        named(m, "pipelined_tree").set_curve(lay, np.log2(20 + s / 1e3 * 1.5), SIZES)      # wins at large m
+    with tempfile.TemporaryDirectory() as tmp:
+        f, t = os.path.join(tmp, "m.model"), os.path.join(tmp, "t.json")
+        model_file.save(f, [m])
+        with redirect_stdout(io.StringIO()) as out, redirect_stderr(io.StringIO()) as err:
+            ct.main([f, "--out", t])
+        assert "leaf parameters from its param map" in out.getvalue(), out.getvalue()
+        assert "not separable" not in err.getvalue(), err.getvalue()
+        tree = json.load(open(t))["name=bcast-intra-0"]
+    seen = set()
+    for n, q in TLAYS:
+        for size in SIZES:
+            x = {"p": n * q, "m": size, "N": n, "ppn": q, "pof2": float(n * q & (n * q - 1) == 0)}
+            key, params = walk(tree, x)
+            if key.endswith("pipelined_tree"):
+                assert params == pm.theta(n * q, size, q), (n, q, size, params)
+                seen.add((n == 1, params["tree_type"]))
+    assert (True, "kary") in seen and (False, "knomial_1") in seen, seen        # the scopes' large-m trees
 
 
 if __name__ == "__main__":
