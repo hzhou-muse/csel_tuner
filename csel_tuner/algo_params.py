@@ -12,7 +12,7 @@ M = 1 << 20
 # node scopes of a scoped rule: one constant set for one-node layouts, one for several nodes
 SCOPES = ("single", "multi")
 # the rule modules, in the order rule_of() searches them for an algorithm
-RULES = ["circ_graph", "ring", "tree"]
+RULES = ["circ_graph", "ring", "tree", "radix"]
 
 
 def scope_of(nodes):
