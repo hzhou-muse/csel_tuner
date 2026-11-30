@@ -1,7 +1,7 @@
 #!/bin/bash
 # <KIT NAME>, job 2: validate the tuning file at random points the builder
 # did not choose. Needs the finished models and tuning files of job 1 and
-# the plans from gen_plans.py (operator plan, Step 2). Submit from the kit
+# the plans from generate_plan_sets (operator plan, Step 2). Submit from the kit
 # directory:  qsub job_validate.pbs   Re-submitting continues.
 #PBS -N <name>_val
 #PBS -A <project>
@@ -30,12 +30,12 @@ done
 # every algorithm per request (the truth), MPICH's default, MPICH with the tuning file
 truth_env=""
 [ "$TRUTH_WITH_FILE" = 1 ] && truth_env="MPIR_CVAR_COLL_SELECTION_JSON_FILE=$TUNING"
-env $truth_env "$REPO/groundtruth/run_set.sh" plans/validate/truth results/validate/truth 2100
-"$REPO/groundtruth/run_set.sh" plans/validate/default results/validate/default 450
+env $truth_env "$REPO/bin/run_plan_set" plans/validate/truth results/validate/truth 2100
+"$REPO/bin/run_plan_set" plans/validate/default results/validate/default 450
 MPIR_CVAR_COLL_SELECTION_JSON_FILE=$TUNING \
-    "$REPO/groundtruth/run_set.sh" plans/validate/tuned results/validate/tuned 450
+    "$REPO/bin/run_plan_set" plans/validate/tuned results/validate/tuned 450
 
-"$PY" "$REPO/groundtruth/score_live.py" validate --truth results/validate/truth \
+"$PY" "$REPO/bin/score_plan_results" validate --truth results/validate/truth \
     --default results/validate/default --tuned results/validate/tuned --model "$MODEL" \
     --tuning "$TUNING" --tuning-node-aware "$TUNING_NA" --json results/validate.json > results/validate_report.md
 cat results/validate_report.md

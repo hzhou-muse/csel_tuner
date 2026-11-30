@@ -42,7 +42,7 @@ bin/colltree (builder v3)  -->  tuning JSON  -->  MPIR_CVAR_COLL_SELECTION_JSON_
 - The driver talks to rank 0 through stdin/stdout (`mpiexec` forwards stdin
   to rank 0; checked with Hydra and with PALS).
 - Batch mode (`--plan FILE --out FILE`) runs a fixed list of requests with
-  no driver, for dense ground-truth sets (`groundtruth/`).
+  no driver, for plan sets (`bin/run_plan_set`, usage.md §9).
 
 ## 3. The benchmark server (`server/mpisrv.def`)
 

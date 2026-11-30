@@ -87,14 +87,16 @@ csel_tuner repository: the repository documents the method only.
 | Step | Program | Reads | Writes | Kept in |
 |---|---|---|---|---|
 | build the server | `make -C server` (usage.md §3) | the MPICH under test (`MPICC`) | `server/mpisrv` | the csel_tuner checkout; rebuild per MPICH |
-| check the launch | `groundtruth/drive_check.py` (§5) | site file | `DRIVE CHECK PASSED` | the run's notes |
+| check the launch | `bin/check_server_launch` (§5) | site file | `DRIVE CHECK PASSED` | the run's notes |
+| check the algorithms | `bin/check_catalog_algorithms` (§5) | catalog, site file | `ok` / `error` / `crash` / `hang` per algorithm and layout; `exclude` and `unavailable` lists | the run's notes; `exclude` goes to `--exclude-algs` |
+| check the switch | `bin/generate_plan_sets --set switch`, `run_plan_set`, `score_plan_results switch` (§9) | site file | `SWITCH CHECK PASSED` | the run's notes |
 | plan | `bin/collmodel --plan` (§6.7) | the catalog (`coll_algorithms.txt`) | the units, their algorithms by stage, the trees each stage needs (stdout) | `runs/.../run.sh` as a comment |
 | calibrate | `bin/algoparam` (§6.8) | catalog, allocation | collparam/1 file (param maps) | `calib/<alg>-<date>/` |
 | measure | `bin/collmodel` (§6.1, §6.7) | catalog, param maps, inner selection, earlier model | collmodel/7 model file, journal | `runs/<date>-<tag>/` |
 | inner selection | `bin/colltree` | the model so far | tuning JSON for the next stage's launches | `runs/<date>-<tag>/innerK.json` |
 | combine | `bin/collmodel --merge` (§6.7) | model files of split jobs or a chain of includes | one self-contained model file | `runs/<date>-<tag>/` |
 | tree | `bin/colltree` (§7) | the current models (`models/index.tsv`) | `selection.json`, report (regret, algorithms, stale and variant lines) | `trees/tNNN/` |
-| validate | `groundtruth/gen_plans.py`, `run_set.sh`, `score_live.py` (§9) | the tuning file, a model | result directories, a report | `releases/<date>/validation.md` (report), the results beside it |
+| validate | `bin/generate_plan_sets --set validate`, `run_plan_set`, `check_plan_results`, `score_plan_results validate` (§9) | the tuning file, a model | result directories, a report | `releases/<date>/validation.md` (report), the results beside it |
 | release | copy, write `MANIFEST` | a tree, its validation | `releases/<date>/` | `releases/` |
 | use | MPICH | `selection.json` | — | `MPIR_CVAR_COLL_SELECTION_JSON_FILE`, or spliced into MPICH's `coll_selection.json` (`colltree --into`) |
 
@@ -137,7 +139,7 @@ machine. Commands run from the csel_tuner checkout; `$T` is `$TUNING`.
 4. **Check the launch.** On two nodes of an allocation:
 
    ```sh
-   SITE=mysite python3 groundtruth/drive_check.py /tmp/drive --nodes 2 --ppn 64
+   SITE=mysite python3 bin/check_server_launch /tmp/drive --nodes 2 --ppn 64
    ```
 
    It must end with `DRIVE CHECK PASSED`; also read the server's
@@ -286,12 +288,12 @@ is checked live with the file loaded (usage.md §9):
 ```sh
 V=$T/releases/20261205/validate
 # MPICH's own selection and the new file, at points across collectives and sizes
-python3 groundtruth/gen_plans.py --set live --l-ops bcast,ibcast,allgather,reduce,allreduce,allreduce:inplace \
+python3 bin/generate_plan_sets --set live --l-ops bcast,ibcast,allgather,reduce,allreduce,allreduce:inplace \
     --nodes 8 --ppn 64 --out $V/plans/live
-SITE=mysite groundtruth/run_set.sh $V/plans/live $V/results/live-base 3600
+SITE=mysite bin/run_plan_set $V/plans/live $V/results/live-base 3600
 SITE=mysite MPIR_CVAR_COLL_SELECTION_JSON_FILE=$T/trees/t001/selection.json \
-    groundtruth/run_set.sh $V/plans/live $V/results/live-new 3600
-python3 groundtruth/score_live.py compare --base $V/results/live-base --new $V/results/live-new
+    bin/run_plan_set $V/plans/live $V/results/live-new 3600
+python3 bin/score_plan_results compare --base $V/results/live-base --new $V/results/live-new
 ```
 
 `compare` reports T(new) / T(base) per collective and size band and the
@@ -299,8 +301,8 @@ points slower than 1.2x; a second base run (`--noise`) gives the noise
 floor. Run it with `LAUNCH=gpu` too for device buffers. For a collective
 measured in a run of its own (a model file of one unit), the `validate`
 set also scores the file against the fastest of every algorithm at random
-points the builder did not choose (`gen_plans.py --set validate`, three
-`run_set.sh` runs, `score_live.py validate`). Write the summary, and any
+points the builder did not choose (`generate_plan_sets --set validate`, three
+`run_plan_set` runs, `score_plan_results validate`). Write the summary, and any
 collective where the file loses, into `validation.md`.
 
 ### 3.9 Release

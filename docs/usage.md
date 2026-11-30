@@ -22,10 +22,11 @@ released tuning file, see [csel_campaign.md](csel_campaign.md).
 | `bin/collmodel` | builds models: one algorithm (v1) or several (v2) |
 | `bin/colltree` | turns a v2 model into an MPICH tuning file (v3) |
 | `bin/algoparam` | calibrates a parameterized algorithm's param map (circ_graph's chunk_size and q_len) |
+| `bin/check_server_launch`, `bin/check_catalog_algorithms` | check a site's launch and that each catalog algorithm runs (§5) |
+| `bin/generate_plan_sets`, `bin/run_plan_set`, `bin/check_plan_results`, `bin/score_plan_results` | plan sets: fixed lists of requests run without a driver, to check a system and validate a tuning file (§9) |
 | `csel_tuner/` | the Python package (interpolation, server driver, builders) |
 | `server/` | the benchmark server (`mpisrv.def`, `macros/*.def`, `colls/*.def` with one file per measured operation, `gpu.c`) and its Makefile |
 | `launch/` | `config.sh` (launch function) and `sites/<site>.sh` (node topology, MPICH path) |
-| `groundtruth/` | batch-mode tools: plan sets for checks and validation, a runner, result checks |
 | `tests/` | quick checks |
 
 ## 3. Build the server
@@ -103,22 +104,22 @@ file rather than ignoring them.
 
 ## 5. Check the setup
 
-`groundtruth/drive_check.py` starts the server in interactive mode, sends
+`bin/check_server_launch` starts the server in interactive mode, sends
 requests through `mpiexec`'s stdin, and reports the startup time, the
 driver overhead per request, and whether the launcher forwards stdin:
 
 ```sh
-SITE=aurora python3 groundtruth/drive_check.py /tmp/drive --nodes 2 --ppn 96
+SITE=aurora python3 bin/check_server_launch /tmp/drive --nodes 2 --ppn 96
 ```
 
 It must end with `DRIVE CHECK PASSED`.
 
-`bin/algsweep` then checks that each algorithm of the catalog runs (bcast
-and allreduce, the ones it has a CVAR for), forced one at a time at one
+`bin/check_catalog_algorithms` then checks that each algorithm of the catalog runs
+(bcast and allreduce, the ones it has a CVAR for), forced one at a time at one
 message size on a few layouts, before a long run meets a broken one:
 
 ```sh
-bin/algsweep --op bcast,allreduce --catalog $MPICH_SRC/src/mpi/coll/coll_algorithms.txt \
+bin/check_catalog_algorithms --op bcast,allreduce --catalog $MPICH_SRC/src/mpi/coll/coll_algorithms.txt \
     --site aurora --nodes 2 --ppn 96 --out sweep.json
 ```
 
@@ -790,60 +791,60 @@ an algorithm restricted by `pof2`, `hierarchical` or
 not hold; other restrictions hold everywhere. Compositional algorithms
 need no `--inner-selection`.
 
-## 9. Ground truth and checks (batch mode)
+## 9. Plan sets: checks and validation (batch mode)
 
-`groundtruth/` runs fixed lists of requests (plan sets) without a driver,
-to check a system and to validate a tuning file. `gen_plans.py` writes a
-set, `run_set.sh` runs it within a budget in seconds (resumable), and
-`check_r.py` checks a result directory (completeness, errors, data checks,
+Plan sets are fixed lists of requests run without a driver, to check a
+system and to validate a tuning file. `generate_plan_sets` writes a
+set, `run_plan_set` runs it within a budget in seconds (resumable), and
+`check_plan_results` checks a result directory (completeness, errors, data checks,
 placement):
 
 ```sh
-SITE=aurora groundtruth/run_set.sh plans/validate/truth results/validate/truth 1800
-python3 groundtruth/check_r.py plans/validate/truth results/validate/truth     # ends with ALL CHECKS PASSED
+SITE=aurora bin/run_plan_set plans/validate/truth results/validate/truth 1800
+python3 bin/check_plan_results plans/validate/truth results/validate/truth     # ends with ALL CHECKS PASSED
 ```
 
 Each launch line in `launches.txt` names its algorithm and idle mode
 (`MODE[:IDLE_NS[:SPINUP_US]]`). Two sets check a live build and a tuning
-file, scored by `groundtruth/score_live.py`:
+file, scored by `bin/score_plan_results`:
 
 ```sh
 # the per-request algorithm switch: per request vs. per launch, every algorithm
-python3 groundtruth/gen_plans.py --set switch --out plans/switch --nodes 8 --ppn 96
-groundtruth/run_set.sh plans/switch results/switch 900
-python3 groundtruth/score_live.py switch results/switch            # ends with SWITCH CHECK PASSED
+python3 bin/generate_plan_sets --set switch --out plans/switch --nodes 8 --ppn 96
+bin/run_plan_set plans/switch results/switch 900
+python3 bin/score_plan_results switch results/switch            # ends with SWITCH CHECK PASSED
 
 # a tuning file at random points the builder did not choose
-python3 groundtruth/gen_plans.py --set validate --out plans/validate --nodes 8 --ppn 96 \
+python3 bin/generate_plan_sets --set validate --out plans/validate --nodes 8 --ppn 96 \
     [--v-algs binomial,...,nb --v-single-node-algs release_gather --v-hier-algs smp]
-groundtruth/run_set.sh plans/validate/truth results/validate/truth 1800      # every algorithm, per request
-groundtruth/run_set.sh plans/validate/default results/validate/default 600   # MPICH's own selection
+bin/run_plan_set plans/validate/truth results/validate/truth 1800      # every algorithm, per request
+bin/run_plan_set plans/validate/default results/validate/default 600   # MPICH's own selection
 MPIR_CVAR_COLL_SELECTION_JSON_FILE=$PWD/bcast_tuning.json \
-    groundtruth/run_set.sh plans/validate/tuned results/validate/tuned 600   # with the tuning file
-python3 groundtruth/score_live.py validate --truth results/validate/truth --default results/validate/default \
+    bin/run_plan_set plans/validate/tuned results/validate/tuned 600   # with the tuning file
+python3 bin/score_plan_results validate --truth results/validate/truth --default results/validate/default \
     --tuned results/validate/tuned --model bcast.model --tuning bcast_tuning.json
 ```
 
 `validate` takes any collective with `--op` (and `--inplace`, `--counts`;
-`--v-algs` is then required); score_live takes the collective from the
+`--v-algs` is then required); score_plan_results takes the collective from the
 model. Two more sets for any collective:
 
 ```sh
 # forced sweeps: chosen algorithms per request around a threshold, sync call and batch
-python3 groundtruth/gen_plans.py --set forced --op allreduce --f-algs recursive_multiplying,reduce_scatter_allgather \
+python3 bin/generate_plan_sets --set forced --op allreduce --f-algs recursive_multiplying,reduce_scatter_allgather \
     --f-min-m 8192 --f-max-m 262144 --per-octave 8 --nodes 2 --ppn 32 --out plans/forced
 # MPICH's own selection for many collectives, run with the built-in file and with a new one
-python3 groundtruth/gen_plans.py --set live --l-ops bcast,ibcast,allreduce,allreduce:inplace --nodes 2 --ppn 32 \
+python3 bin/generate_plan_sets --set live --l-ops bcast,ibcast,allreduce,allreduce:inplace --nodes 2 --ppn 32 \
     --max-m 16777216 --v-layouts 99 --v-per-octave 1 --min-m 4 --out plans/live
-groundtruth/run_set.sh plans/live results/live-base 3600
-MPIR_CVAR_COLL_SELECTION_JSON_FILE=$PWD/new.json groundtruth/run_set.sh plans/live results/live-new 3600
-python3 groundtruth/score_live.py compare --base results/live-base --new results/live-new [--noise results/live-base2]
+bin/run_plan_set plans/live results/live-base 3600
+MPIR_CVAR_COLL_SELECTION_JSON_FILE=$PWD/new.json bin/run_plan_set plans/live results/live-new 3600
+python3 bin/score_plan_results compare --base results/live-base --new results/live-new [--noise results/live-base2]
 ```
 
 `compare` reports T(new) / T(base) per collective and size band (≤ 1 KB,
 2–64 KB, ≥ 128 KB), p10/p90 and the points slower than 1.2x; `--noise`, a
 second run of the base, gives the noise floor. With `LAUNCH=gpu` (device
-buffers) `run_set.sh` starts mpisrv with `--mem device` under the site's GPU
+buffers) `run_plan_set` starts mpisrv with `--mem device` under the site's GPU
 binding.
 
 The validation reports the regret of MPICH's default, of MPICH with the
@@ -861,7 +862,7 @@ smp's inner calls follow it.
 
 | Symptom | Cause / fix |
 |---|---|
-| `no reply in ...s to: op=info` | the launcher does not forward stdin to rank 0; check with `drive_check.py` |
+| `no reply in ...s to: op=info` | the launcher does not forward stdin to rank 0; check with `check_server_launch` |
 | `cvar.* needs an MPICH that applies CVAR writes at run time` | set `MPISRV_CVAR_SWITCH=1`, only for a build with the fix (§1) |
 | `topology_warnings` in the info record | `SOCKETS` / `NICS_PER_SOCKET` / `NODE_CORES` do not match the binding or MPICH |
 | launches fail right after a killed one | stale `/dev/shm/mpich_shm_*` files filling shared memory; remove your own |

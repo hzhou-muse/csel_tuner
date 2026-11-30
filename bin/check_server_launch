@@ -41,7 +41,7 @@ def main():
     ap.add_argument("--nodes", type=int, default=2)
     ap.add_argument("--ppn", type=int, default=96)
     ap.add_argument("--alg", default="binomial")
-    ap.add_argument("--idle", default="spin", help="MODE[:IDLE_NS[:SPINUP_US]] as in run_set.sh")
+    ap.add_argument("--idle", default="spin", help="MODE[:IDLE_NS[:SPINUP_US]] as in run_plan_set")
     ap.add_argument("--max-m", type=int, default=None, help="default: MAX_M of the site config")
     ap.add_argument("--layouts", default="2x8,2x48", help="NxPPN,... measured in the launch")
     ap.add_argument("--seed", type=int, default=1)

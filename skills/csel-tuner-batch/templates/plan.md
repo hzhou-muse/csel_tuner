@@ -41,14 +41,14 @@ job is to run the plan, check the data, report, and ask.
 - Do not install Python packages or load modules to make numpy import. If
   it does not import, stop and ask the user.
 - Never delete anything under `results/`.
-- Login nodes are shared: `git`, `gen_plans.py`, `colltree` and the scoring
+- Login nodes are shared: `git`, `generate_plan_sets`, `colltree` and the scoring
   scripts are fine there; MPI jobs are not.
 - If launches fail within seconds (rc 15 or 255, PMI or "BAD TERMINATION")
   right after a killed launch, look for stale `mpich_shm_*` files in
   `/dev/shm` on the compute nodes; report it before re-submitting.
 - Stop and report (do not continue to the next job) on: <the stop
   conditions of this kit: a missing set, a two-stage check failure, an
-  anchor drift warning, a check_r failure, ...>.
+  anchor drift warning, a check_plan_results failure, ...>.
 
 ## Step 0: environment (verify)
 
@@ -84,7 +84,7 @@ git -C $REPO merge-base --is-ancestor <repo commit floor> HEAD && echo "repo new
 ## Step 2: validation plans (in the kit directory)
 
 ```sh
-python3 $REPO/groundtruth/gen_plans.py --set validate --out plans/validate --nodes <nodes> --ppn <ppn> \
+python3 $REPO/bin/generate_plan_sets --set validate --out plans/validate --nodes <nodes> --ppn <ppn> \
     --v-algs <plain algorithms> [--v-single-node-algs release_gather] [--v-hier-algs smp]
 ```
 
@@ -115,7 +115,7 @@ into the Log, per step:
 qsub job_validate.pbs      # or: qsub -W depend=afterok:<job 1 id> job_validate.pbs
 ```
 
-1. `python3 $REPO/groundtruth/check_r.py plans/validate/<k> results/validate/<k>` for `truth`,
+1. `python3 $REPO/bin/check_plan_results plans/validate/<k> results/validate/<k>` for `truth`,
    `default`, `tuned`: each must end with `ALL CHECKS PASSED`.
 2. Copy `results/validate_report.md` into the Log. Do not interpret it.
 

@@ -28,7 +28,7 @@ def cabinets(hosts):
 
 def main():
     if len(sys.argv) != 3:
-        sys.exit("usage: check_r.py PLAN_DIR RESULT_DIR (docs/usage.md, section 9)")
+        sys.exit("usage: check_plan_results PLAN_DIR RESULT_DIR (docs/usage.md, section 9)")
     plans, results = sys.argv[1], sys.argv[2]
     bad = []
     log = {}
