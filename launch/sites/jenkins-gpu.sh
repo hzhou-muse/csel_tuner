@@ -18,7 +18,7 @@ export MPIR_CVAR_ENABLE_GPU=${MPIR_CVAR_ENABLE_GPU:-0}   # host buffers (config.
 GPU_RUNTIME=${GPU_RUNTIME:-cuda}
 GPU_DEVICES=${GPU_DEVICES:-2}
 GPU_BIND=${GPU_BIND:-socket}
-# launch() also runs in run_set.sh's subshell: export what it reads
+# launch() also runs in run_plan_set's subshell: export what it reads
 export GPU_BIND GPU_RUNTIME GPU_DEVICES JGPU_HOSTS NODE_CORES
 # launch NODES PPN CMD...: rank i of a node on physical core floor(i * 32 / PPN), so
 # the ranks spread over both sockets in order (the first half on socket 0).

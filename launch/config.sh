@@ -1,5 +1,5 @@
-# Launch settings for the tools (bin/collmodel --site, groundtruth/run_set.sh,
-# groundtruth/drive_check.py). Site facts (node topology, MPICH install,
+# Launch settings for the tools (bin/collmodel --site, bin/run_plan_set,
+# bin/check_server_launch). Site facts (node topology, MPICH install,
 # message size limit, launcher) come from sites/$SITE.sh (default aurora);
 # this file only holds what is the same on every system.
 here_cfg=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)

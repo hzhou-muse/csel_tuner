@@ -22,7 +22,7 @@ repo for the tools themselves; this file assumes them.
 | **next stage** | `... --model Mi.model --colls ... --algs all --max-stage k --inner-selection Ti.json` | `Mi` → `Mi+1` | as add; the launch loads `Ti`, the trees of the stages below k |
 | **merge** | `bin/collmodel --merge A.model --merge B.model --out C.model` | split jobs' files → one self-contained file (includes flattened) | none |
 | **tree** | `bin/colltree Mi.model --out Ti.json [--colls ...] [--node-aware]` | `Mi` → tuning file `Ti` for every collective and variant in it | seconds to a minute on the login or compute node; no measurement |
-| **validate** | `groundtruth/gen_plans.py --set validate`, `run_set.sh` ×3, `score_live.py validate` | `Mi`, `Ti` → report | truth = every algorithm at the plan's random points; default and tuned one request per point (gen_plans prints the counts) |
+| **validate** | `bin/generate_plan_sets --set validate`, `run_plan_set` ×3, `score_plan_results validate` | `Mi`, `Ti` → report | truth = every algorithm at the plan's random points; default and tuned one request per point (generate_plan_sets prints the counts) |
 | **convert** | `tools/convert_legacy.py old.json[:old.log] ... --out M.model` | JSON collmodel/3, /4, /5 → /6 (the only format the tools read) | none |
 
 Rules the tools enforce or assume:
@@ -92,7 +92,7 @@ model per allocation shape; the tree extrapolates beyond it only crudely).
 | **Whole collection** | several collectives, variants, launch kinds | plan → stage 1 of every unit (split across jobs, merge) → tree → each later stage with the tree of the ones before → one tree over the collection → validate per collective |
 | **Enhancement** | MPICH gains a narrow condition for a common case the variants leave out (a vector datatype, a specific op) | add the algorithms that need it to the units it concerns → tree → validate |
 | **Remeasure** | `stale:` lines from colltree, or an anchor drift warning | stale: re-add the compositional algorithm with the latest tree. Drift: compare the anchor ratio with the validation; if the layouts moved, plan a fresh create rather than mixing jobs |
-| **Validate only** | a tuning file to check on a new build or other nodes | gen_plans + run_set + score_live |
+| **Validate only** | a tuning file to check on a new build or other nodes | generate_plan_sets + run_plan_set + score_plan_results |
 
 Sizing a job: a create step costs at most its units' `--budget-h` (each
 stops earlier at its regret target or when every layout is measured); an
@@ -136,7 +136,7 @@ Record outcomes in the experiment's plan or session log as you go.
   `templates/job_validate.pbs`. Site settings (account, queue, paths)
   are variables the operator may adjust; measurement settings are not.
 - nothing else: the tool comes from the public repo at a stated commit
-  floor; plans that `gen_plans.py` makes deterministically are generated
+  floor; plans that `generate_plan_sets` makes deterministically are generated
   by the operator (state the expected request counts).
 
 Package it as `<kit>.tgz` in the experiment directory and give its sha256.
@@ -144,7 +144,7 @@ Package it as `<kit>.tgz` in the experiment directory and give its sha256.
 **Before handing off, dry-run the kit locally** on fake nodes (site
 `local`, 2 nodes × 4, small `--max-m` and budgets) with only the site
 substitutions: both jobs end to end, a re-submission (kill one mid-step and
-run it again), the plans and `check_r.py`. Fix the kit, not the plan's
+run it again), the plans and `check_plan_results`. Fix the kit, not the plan's
 expectations, if the dry run fails. Local timings mean nothing; do not
 derive anything else from them (anchor drift warnings are normal there).
 The templates read their site settings from the environment, so the dry
@@ -157,7 +157,7 @@ export PATH=$MPICH/bin:$PATH MPICH_PREFIX=$MPICH NICS_PER_SOCKET=1 \
        SITE=local NODES=2 PPN=4 MAX_M=65536 EXTRA="--max-m 65536"
 bash job_steps.pbs
 bash job_steps.pbs & sleep 7; pkill -TERM -f "[b]in/collmodel"; wait; bash job_steps.pbs   # resume
-python3 $CSEL_TUNER/groundtruth/gen_plans.py --set validate --out plans/validate --nodes 2 --ppn 4 \
+python3 $CSEL_TUNER/bin/generate_plan_sets --set validate --out plans/validate --nodes 2 --ppn 4 \
     --max-m 65536 --v-algs ... ; bash job_validate.pbs
 ```
 
@@ -186,8 +186,8 @@ python3 $CSEL_TUNER/groundtruth/gen_plans.py --set validate --out plans/validate
   variant lines (`not measured (no recipe)` for the user ops is expected;
   `missing (not measured yet)` names a unit the plan should still have);
   any `stale:` lines (then the plan's remeasure step runs).
-- **validate:** `check_r.py` ends with `ALL CHECKS PASSED` for every
-  result directory; copy the `score_live` report verbatim. The operator
+- **validate:** `check_plan_results` ends with `ALL CHECKS PASSED` for every
+  result directory; copy the `score_plan_results` report verbatim. The operator
   does not interpret it; you do, afterwards.
 - A step is complete when the last record in the model's `runs` says so:
   `mode` create with `complete: true`, or `mode` add with `stop` `done`
@@ -197,5 +197,5 @@ python3 $CSEL_TUNER/groundtruth/gen_plans.py --set validate --out plans/validate
 
 Load the tarball into the experiment's `data/` directory, read the Log
 for deviations first, then the reports; re-score offline with
-`score_live.py` if the tree changed; and note what the next strategy step
+`score_plan_results` if the tree changed; and note what the next strategy step
 is (more layouts, a remeasure, the next op).

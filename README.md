@@ -75,7 +75,8 @@ stages.
 ## Layout
 
 ```
-bin/          collmodel, colltree, algoparam, algsweep
+bin/          collmodel, colltree, algoparam; check_server_launch, check_catalog_algorithms;
+              generate_plan_sets, run_plan_set, check_plan_results, score_plan_results
 csel_tuner/   Python package, top down: campaign (a collmodel invocation), run_unit (one unit's run:
               journal, transport, strategies), variant (one collective under one variant), algo_model
               (one algorithm's data and fit: algo_model, algo_param_model), coll_algo (algorithm identity, catalog), algo_params
@@ -85,7 +86,6 @@ csel_tuner/   Python package, top down: campaign (a collmodel invocation), run_u
 tools/        converters of older model files (convert_v6, convert_legacy)
 server/       mpisrv.def, macros/*.def, colls/*.def (benchmark server, MyDef; generates mpisrv.c), gpu.c, Makefile
 launch/       config.sh, sites/*.sh
-groundtruth/  batch-mode plan sets (checks, validation), runner, result checks
 docs/         csel_campaign.md, design.md, usage.md, model_file.md
 skills/       csel-tuner-batch: batch strategies and kit templates, as a Claude Code skill
 tests/        quick checks

@@ -1,7 +1,7 @@
 #!/bin/bash
 # Run the launches of a plan set within a time budget.
 #
-#   ./run_set.sh PLAN_DIR OUT_DIR BUDGET_SECONDS
+#   bin/run_plan_set PLAN_DIR OUT_DIR BUDGET_SECONDS
 #
 # For each line of PLAN_DIR/launches.txt (id nodes ppn alg idle plan), in
 # order: start mpisrv in batch mode with MPIR_CVAR_BCAST_INTRA_ALGORITHM=alg
