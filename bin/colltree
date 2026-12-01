@@ -17,6 +17,7 @@ import csel_tuner.restrict as restrict  # noqa: E402
 from csel_tuner.restrict import GPU_COLL, GPU_LOCAL, role_layout, set_name, set_prefix  # noqa: E402
 from csel_tuner.single import is_pof2  # noqa: E402
 from csel_tuner.growth import classes as growth_classes, table as growth_table  # noqa: E402
+from csel_tuner.algo_params import X_OF, mapped, scale_steps, scaled  # noqa: E402
 from csel_tuner.variant import input_conditions, parse_sel, select as select_variants, select_variant, tag_str  # noqa: E402
 from csel_tuner.tree import (CSEL_NAME, cond_depth, file_choice, fit, json_tree, parse_features,  # noqa: E402
                              regret_stats, select, tree_args)
@@ -667,6 +668,8 @@ def main(argv=None):
     ap.add_argument("--linear-above", type=float, default=0.7)
     ap.add_argument("--into", metavar="FILE")
     ap.add_argument("--with", dest="with_files", action="append", default=[], metavar="FILE")
+    ap.add_argument("--max-nodes", type=int)
+    ap.add_argument("--max-size", type=int)
     a = ap.parse_args(argv)
     restrict.NAMES = a.format
     legacy = a.format == "legacy"
@@ -781,6 +784,58 @@ def main(argv=None):
                 warned.add((m.op, alg))
         return dict(rec, **override.get(alg, {}))
 
+    used = {}               # (op, mem, leaf) -> {base mask: (model, alg)}: algorithms written with {}
+
+    def params_subtree(m, o, pm):
+        # the params- subtree of an algorithm with a param tree: every leaf gives all its parameters
+        # (the tree's, then the recorded others, then --param); its scaling expanded up to --max-size and
+        # --max-nodes. Returns (JSON, leaves, distinct theta, whether a scaling rule was left unexpanded)
+        mp = mapped(m.op, o, pm)
+        base, force = leaf_params(m, o), override.get(o, {})
+        st = {"leaves": 0, "theta": set(), "unexpanded": False}
+
+        def expand(th, rules, region):
+            if not rules:
+                st["leaves"] += 1
+                st["theta"].add(json.dumps(th, sort_keys=True))
+                return dict(base, **th, **force)
+            s, rest = rules[0], rules[1:]
+            if s["param"] not in th:
+                return expand(th, rest, region)
+            ax = s["axis"]
+            upto = a.max_size if ax == "m" else (a.max_nodes * (max(pm.domain["ppn"]) if ax == "p" else 1)
+                                                 if a.max_nodes else None)
+            lo, hi = region.get(ax, (-np.inf, np.inf))
+            if upto is None or hi <= s["edge"]:
+                st["unexpanded"] |= upto is None and hi > s["edge"]
+                return expand(th, rest, region)
+            out = {}
+            for v in [s["edge"]] + [x * 2 for x in scale_steps(s, upto)]:
+                if lo < v < hi and v <= upto:
+                    out["%s(%d)" % (CSEL_NAME[ax], v)] = expand(dict(th, **{s["param"]: scaled(s, th[s["param"]], v)}),
+                                                                rest, region)
+            last = expand(dict(th, **{s["param"]: scaled(s, th[s["param"]], min(hi, upto))}), rest, region)
+            if not out:
+                return last
+            out["any"] = last
+            return out
+
+        def conv(n, region):
+            if "cond" not in n:
+                return expand({k: v for k, v in n["theta"].items() if k in mp.cvars}, list(pm.scaling), region)
+            out, cur = {}, n
+            while "cond" in cur:
+                x, t = X_OF[cur["cond"]], cur["le"]
+                lo, hi = region.get(x, (-np.inf, np.inf))
+                c = "%s(%d)" % (cur["cond"], t)
+                if c not in out:
+                    out[c] = conv(cur["then"], dict(region, **{x: (lo, min(hi, t))}))
+                region = dict(region, **{x: (max(lo, t), hi)})
+                cur = cur["else"]
+            out["any"] = conv(cur, region)
+            return out
+        return conv(pm.tree, {}), st
+
     out, built, report = {}, {}, []     # built: {(coll, slot): [(path, model, Sets)]}
     swap_fit = {}                       # op -> its swap choice's fitted tree, or None
     growth_cls = {}                     # id(model) -> growth.classes(model)
@@ -856,6 +911,9 @@ def main(argv=None):
                     # leave out every restriction of the family that the subset lacks: the lookup
                     # then lands on the subset whatever else holds
                     return "dispatch(%x)" % (U & ~kept(o[1]))
+                if m.current(o).algo.pmap is not None:      # its parameters: its params- subtree
+                    used.setdefault((op, mem, m.leaf(o)), {})[bases[id(m)]] = (m, o)
+                    return ("algorithm=" + m.leaf(o), {})
                 return ("algorithm=" + m.leaf(o), leaf_params(m, o))
             for mask, (t, opts) in sorted(trees.items()):
                 if mask in dropped:
@@ -931,6 +989,23 @@ def main(argv=None):
             disp["host"]
         if a.buffer_swap:
             out[f"name={op}-intra-main"] = {GPU_LOCAL: {"algorithm=" + SWAP_LEAF: {}}, "any": "call=auto"}
+    # params-<algo>-<mask>[-gpu]: per unit its input conditions' mask (as its sets'); without a unit of
+    # mask 0, the one with the fewest also as -0, the run-time fallback (MPICH picks the first tree whose
+    # mask the call's conditions hold)
+    for (op, mem, leaf), by_base in sorted(used.items(), key=lambda kv: kv[0]):
+        if 0 not in by_base:
+            by_base[0] = by_base[min(by_base, key=lambda b: (bin(b).count("1"), b))]
+        for b, (m, o) in sorted(by_base.items()):
+            pm = m.current(o).algo.pmap
+            name = "name=params-%s-%x%s" % (leaf, b, "-gpu" if is_device(mem) else "")
+            out[name], st = params_subtree(m, o, pm)
+            past = sum(bool(pm.outside({"p": n * q, "m": s_, "N": n, "ppn": q})) for n, q in m.layouts
+                       for s_ in m.sizes)
+            report.append(f"{name[len('name='):]}: {pm.key()} of {op} {o} ({tag_str(m.tags)}): {st['leaves']} leaves, "
+                          f"{len(st['theta'])} distinct theta"
+                          + (f"; {past} of the model's grid points lie past its domain (N {pm.domain.get('N')}, "
+                             f"ppn {pm.domain.get('ppn')}, m {pm.domain.get('m')}) and take its edge theta" if past else "")
+                          + ("; its scaling is not expanded (give --max-size and --max-nodes)" if st["unexpanded"] else ""))
     written = dict(out)
     mine = tuple(f"name={op}-intra-" for op in colls)
     for path in a.with_files:
