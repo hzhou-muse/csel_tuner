@@ -24,6 +24,9 @@ def test_keys():
     assert coll_algo(binomial).key() == "binomial"
     assert coll_algo(cg, theta={"q_len": 8, "chunk_size": 65536}).key() == "circ_graph theta=chunk_size:65536,q_len:8"
     assert coll_algo(cg, theta={}).key() == "circ_graph"
+    from csel_tuner.algo_params import param_tree
+    pt = param_tree(["q_len"], {"theta": {"q_len": 4}}, ["msg_size"], {})
+    assert coll_algo(cg, theta={"chunk_size": 0}, pmap=pt).key() == "circ_graph theta=chunk_size:0 map=tree@" + pt.hash
     tree = json.dumps({"name=bcast-intra-0": {"algorithm=MPIR_Bcast_intra_binomial": {}}})
     inner = coll_algo.auto("bcast", tree)
     assert inner.tree.endswith("\n")
