@@ -18,7 +18,7 @@ from .algo_params import (K, M, TOL, calibrate_rows, cell_table, fit_grid, rule_
 # K = 0 is flat (k = p); k >= p acts as k = p, written as p. single_phase_recv = spr (recexch).
 
 # bump whenever theta() gives other values for the same constants (tests/test_param_radix.py pins them)
-VERSION = 1
+VERSION = 2
 SCOPED = True
 _K = {"recexch": "RECEXCH_KVAL", "brucks": "BRUCKS_KVAL", "tree": "TREE_KVAL"}
 ALGS = {
@@ -26,7 +26,7 @@ ALGS = {
                                "sched": "recexch_allreduce"},
     ("allgather", "recexch_doubling"): {"params": [("k", _K["recexch"]),
                                                    ("single_phase_recv", "RECEXCH_SINGLE_PHASE_RECV")],
-                                        "sched": "recexch_allgather", "max_k": 8},
+                                        "sched": "recexch_allgather"},
     ("allgather", "k_brucks"): {"params": [("k", _K["brucks"])], "sched": "brucks_allgather"},
     ("alltoall", "k_brucks"): {"params": [("k", _K["brucks"])], "sched": "brucks_alltoall"},
     ("igather", "tsp_tree"): {"params": [("k", _K["tree"])], "sched": "tree_gather"},
@@ -107,17 +107,6 @@ def consts_for(op, alg, scope, **fixed):
     return dict(base, **fixed)
 
 
-def kmax_ok(sp, k, p):
-    # allgather recexch k > 8 asserts unless p is a power of k (R4); flat (k = p) is fine
-    mk = sp.get("max_k")
-    if not mk or k <= mk or k >= p:
-        return True
-    q = 1
-    while q < p:
-        q *= k
-    return q == p
-
-
 def validate(op, alg, c):
     sp = spec(op, alg)
     form = c.get("form")
@@ -130,9 +119,6 @@ def validate(op, alg, c):
     for name in ("K", "Ks", "Kl"):
         if name in c and (not isinstance(c[name], int) or c[name] == 1 or c[name] < 0):
             raise ValueError("radix rule: %s = %r (0 = flat, else >= 2)" % (name, c[name]))
-        if name in c and sp.get("max_k") and c[name] > sp["max_k"]:
-            raise ValueError("radix rule: %s = %d above %d for %s %s (MPICH asserts unless p is a power of k, R4)"
-                             % (name, c[name], sp["max_k"], *source(op, alg)))
     if form == "topo" and sp.get("sched") not in sched_model.SCHED:
         raise ValueError("radix rule: no schedule replay for %s %s" % source(op, alg))
     if "spr" in c and c["spr"] not in (0, 1):
@@ -144,7 +130,7 @@ def needs_ppn(c):
 
 
 def kcands(sp, p):
-    return [k for k in KGRID if k < p and kmax_ok(sp, k, p)] + [p]
+    return [k for k in KGRID if k < p] + [p]
 
 
 def model_k(c, sp, p, m, ppn):
@@ -285,10 +271,7 @@ def keys_of(c, op, alg, tab, idx):
 
 
 def fit_form(tab, op, alg, form, fixed, pct):
-    sp = spec(op, alg)
     grid = dict(GRID[form])
-    if form in ("const", "two") and sp.get("max_k"):
-        grid = {k: [x for x in v if k == "m0" or x <= sp["max_k"]] for k, v in grid.items()}
     grid = {k: [fixed[k]] if k in fixed else v for k, v in grid.items()}
     if has_spr(op, alg):
         grid["spr"] = [fixed["spr"]] if "spr" in fixed else [0, 1]

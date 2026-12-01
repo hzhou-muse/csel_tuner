@@ -122,7 +122,8 @@ K = 0 is flat (k = p). The candidates of the argmin forms are 2, 3, 4, 5,
   else a_loc; mm per message of the busiest rank; the busiest node's
   cross-node bytes over Bnet; the bytes sent, by the busiest node (w = 1)
   or rank (w = 0), over Bloc = r Bnet; plus g per reduced byte and h per
-  byte the call mallocs (allreduce recexch above 8K, R3), both scaled by
+  byte the call mallocs (allreduce recexch above 8K before
+  pmodels/mpich#8203, R3), both scaled by
   the ranks sharing a node when w = 1. Units: one network latency. It needs
   ppn, so colltree also splits such a leaf on `ppn`.
 
@@ -135,11 +136,12 @@ K = 0 is flat (k = p). The candidates of the argmin forms are 2, 3, 4, 5,
 | igather tsp_tree | knomial_1 gather | k | |
 | iscatter tsp_tree | knomial_1 scatter | k | |
 
-- allgather recexch k > 8 fails an assertion unless p is a power of k
-  (R4): its constants stay <= 8 (or flat) and its candidates leave such k
-  out.
-- allreduce recexch's best k is shaped by its per-call allocation (R3);
-  refit it after that is fixed in MPICH.
+- allgather recexch k > 8 needs an MPICH with pmodels/mpich#8205; before
+  it, such k fail an assertion unless p is a power of k (R4). Calibrate it
+  on such an MPICH, or fix its k <= 8 with `--set`.
+- allreduce recexch's best k was shaped by its per-call allocation (R3,
+  fixed by pmodels/mpich#8203): calibrate it on an MPICH with the fix, where
+  the topology model's h should fit to 0.
 
 ### scatterv_allgatherv (F4): ibcast `tsp_scatterv_allgatherv`
 
@@ -226,8 +228,9 @@ Calibration cells fit the constants; validation scores them elsewhere:
   untested: measure ibcast tsp_tree and iallreduce tsp_tree at the map and
   at their defaults (collmodel `--param-map`, or run_plan_set with a tuned
   file against the default) before trusting their leaves.
-- **Refit allreduce recexch** after MPICH stops allocating per call (R3);
-  its best k changes with that cost.
+- **allreduce recexch** maps fitted on an MPICH before pmodels/mpich#8203
+  (R3) do not carry over to one with it: its best k changes with the
+  allocation cost. Calibrate on the MPICH the tuning file is for.
 - The selection's validation (design.md §11, usage.md §9) then scores the
   tuning file with the maps in it.
 
@@ -239,6 +242,6 @@ studies, not in this repo.
 | id | issue | effect here |
 |---|---|---|
 | R1 | bcast tree / pipelined_tree, allreduce tree, ireduce tsp_tree with `tree_type=topology_wave` and no coordinates file: SIGSEGV | the topology tree types are not measured |
-| R3 | allreduce recexch mallocs (k - 1) or 2 (k - 1) buffers of m per call above 8K | the best k encodes that cost (the topology model's h); refit after a fix |
-| R4 | allgather recexch k > 8 asserts (assertion builds) unless p is a power of k | such k are refused as constants and left out of the candidates |
+| R3 | allreduce recexch mallocs (k - 1) or 2 (k - 1) buffers of m per call above 8K (fixed by pmodels/mpich#8203) | before the fix the best k encodes that cost (the topology model's h) |
+| R4 | allgather recexch k > 8 asserts (assertion builds) unless p is a power of k (fixed by pmodels/mpich#8205) | without the fix, a calibration aborts at such k: use an MPICH with it |
 | R5 | bcast pipelined_tree, flat knomial_1 with small chunks at 64 MiB on one node: intermittent request-counter assertion | a calibration launch may abort there: rerun it, or leave 64M out of `--sizes` for that rule |
