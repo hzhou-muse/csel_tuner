@@ -4,6 +4,8 @@ import zlib
 
 import numpy as np
 
+from .param_candidates import cvar_name, cvars_of, params_of, twin_of
+
 # A stand-in for the benchmark server that answers requests from made-up cost curves, for testing
 # the tool's logic without a cluster. The numbers mean nothing about MPICH.
 #
@@ -123,3 +125,72 @@ class synthetic_server:
         return {"status": "ok" if ok else "error", "msg": "" if ok else "synthetic: restriction does not hold",
                 "wall_us": 0.0}
 
+
+
+# ---- parameter ground truth (algoparam --synthetic) ----------------------------------------------
+#
+# The best theta of each tuned algorithm is a known table: per parameter one candidate value per
+# region, the regions a message-size band (<= 2K, <= 256K, larger), one node or several, and up to
+# 3 ranks per node or more. A region is a box of CSEL conditions, so a tree can recover the truth
+# exactly. A request's time is the algorithm's synthetic curve times a penalty per parameter away
+# from the truth, 1 + w |log2(v + 1) - log2(v* + 1)| on the values as they act at the point (a chunk
+# that is one block counts as m, k >= p as p).
+
+BANDS = (2048, 262144)
+PENALTY = 0.15
+
+
+class param_truth:
+    def __init__(self, seed=0):
+        self.seed = seed
+
+    def region(self, n, ppn, m):
+        return (sum(m > b for b in BANDS), int(n > 1), int(ppn >= 4))
+
+    def best(self, op, alg, n, ppn, m):
+        src = twin_of(op, alg) or (op, alg)
+        out = {}
+        for x in params_of(*src):
+            rng = rng_of(self.seed, "truth", src[0], src[1], x.name, *self.region(n, ppn, m))
+            out[x.name] = x.values[int(rng.integers(len(x.values)))]
+        return out
+
+    def penalty(self, op, alg, n, ppn, m, theta):
+        src = twin_of(op, alg) or (op, alg)
+        best, p, f = self.best(op, alg, n, ppn, m), n * ppn, 1.0
+        for x in params_of(*src):
+            if x.name not in theta:
+                continue
+
+            def eff(v):
+                v = x.canon(v, p, m)
+                return m if x.kind == "chunk" and v == 0 else v
+            f *= 1 + PENALTY * abs(math.log2(eff(theta[x.name]) + 1) - math.log2(eff(best[x.name]) + 1))
+        return f
+
+
+class param_server:
+    def __init__(self, launch, seed=0, noise=0.01):
+        self.truth, self.noise, self.seed = param_truth(seed), noise, seed
+        self.curves = {}
+        self.launch = launch
+
+    def time(self, req, exact=False):
+        op, alg, m, p, ppn = req["op"], req["alg"], req["m"], req["p"], req["ppn"]
+        if op not in self.curves:
+            self.curves[op] = synthetic_server(op, self.launch, self.seed)
+        theta = {name: req["cvar." + cvar_name(op, cv)] for name, cv in (cvars_of(op, alg) or {}).items()
+                 if "cvar." + cvar_name(op, cv) in req}
+        n = p // ppn
+        t = self.curves[op].truth(alg, n, ppn, m) * self.truth.penalty(op, alg, n, ppn, m, theta)
+        if not exact and self.noise:
+            key = json.dumps({x: v for x, v in req.items() if x != "tag"}, sort_keys=True)
+            t *= math.exp(rng_of(self.seed, key).normal(0, self.noise))
+        return t
+
+    def send(self, reqs, occurrences=None, timeout_ok=False):
+        out = []
+        for r in reqs:
+            t = self.time(r)
+            out.append({"status": "ok", "t_us": [t] * 3, "wall_us": SETUP_US + WALL_PER_BATCH * r.get("batches", 5) * t})
+        return out
