@@ -18,8 +18,8 @@ from csel_tuner.restrict import GPU_COLL, GPU_LOCAL, role_layout, set_name, set_
 from csel_tuner.single import is_pof2  # noqa: E402
 from csel_tuner.growth import classes as growth_classes, table as growth_table  # noqa: E402
 from csel_tuner.variant import input_conditions, parse_sel, select as select_variants, select_variant, tag_str  # noqa: E402
-from csel_tuner.tree import (CSEL_NAME, cond_depth, file_choice, fit_tree, json_tree, prune_to,  # noqa: E402
-                             regret_stats, select)
+from csel_tuner.tree import (CSEL_NAME, cond_depth, file_choice, fit, json_tree, parse_features,  # noqa: E402
+                             regret_stats, select, tree_args)
 
 SWAP, SWAP_LEAF = "buffer_swap", "MPIR_Coll_buffer_swap"
 
@@ -169,35 +169,6 @@ def points(layouts, sizes):
             for k, v in (("N", n), ("ppn", q), ("p", n * q), ("m", m), ("pof2", float(is_pof2(n * q)))):
                 X[k].append(v)
     return {k: np.array(v, float) for k, v in X.items()}
-
-
-def on_grid(v, base):
-    powers = np.array([float(base ** k) for k in range(64) if base ** k < 2 ** 62])
-    return powers[np.searchsorted(powers, np.maximum(v, 1))]
-
-
-def fit(X, L, feats, a):
-    X = dict(X)
-    if a.msg_grid:
-        X["m"] = on_grid(X["m"], a.msg_grid)
-    if a.comm_grid:
-        X["p"] = on_grid(X["p"], a.comm_grid)
-    if a.max_depth is None:
-        t, path = prune_to(fit_tree(X, L, feats, max_leaves=a.max_leaves), a.tol, a.max_regret, a.leaf_cost)
-        t.depths = None
-        return t, path
-    fits = {d: prune_to(fit_tree(X, L, feats, max_leaves=a.max_leaves, max_depth=d), a.tol, a.max_regret, a.leaf_cost)
-            for d in range(1, a.max_depth + 1)}
-    table = [(d, *regret_stats(t), len(t.leaves())) for d, (t, _) in fits.items()]
-    deepest = table[-1][2]
-    if a.leaf_cost is not None:         # the depth that is worth its leaves at the same price
-        pick = min(table, key=lambda r: np.log2(r[1]) + a.leaf_cost * r[4])[0]
-    else:
-        pick = next((d for d, gm, p90, mx, nl in table if p90 <= a.depth_p90 and p90 <= deepest + a.depth_slack),
-                    a.max_depth)
-    t, path = fits[pick]
-    t.depths = (pick, table)
-    return t, path
 
 
 def dispatch(op, bits, present, mem="host"):
@@ -684,22 +655,11 @@ def main(argv=None):
     ap.add_argument("--colls")
     ap.add_argument("model", nargs="+")
     ap.add_argument("--out", required=True)
-    ap.add_argument("--tol", type=float, default=0.005)
-    ap.add_argument("--node-aware", action="store_true")
-    ap.add_argument("--max-regret", type=float, default=1.5)
-    ap.add_argument("--max-leaves", type=int, default=1024)
-    ap.add_argument("--max-depth", type=int)
-    ap.add_argument("--depth-p90", type=float, default=1.10)
-    ap.add_argument("--depth-slack", type=float, default=0.02)
+    tree_args(ap)
     ap.add_argument("--also", action="append", default=[], metavar="MODEL")
-    ap.add_argument("--leaf-cost", type=float)
-    ap.add_argument("--msg-grid", type=int, metavar="B")
-    ap.add_argument("--comm-grid", type=int, metavar="B")
-    ap.add_argument("--features", metavar="COND,...")
     ap.add_argument("--min-fallback-algs", type=int, default=3)
     ap.add_argument("--stale-tol", type=float, default=1.05)
     ap.add_argument("--param", action="append", default=[], metavar="ALG.KEY=VALUE")
-    ap.add_argument("--size-condition", default="msg_size", choices=["msg_size", "avg_msg_size"])
     ap.add_argument("--format", choices=["reserved", "legacy"], default="reserved")
     ap.add_argument("--nested-dispatch", action="store_true")
     ap.add_argument("--buffer-swap", action="store_true")
@@ -799,13 +759,10 @@ def main(argv=None):
                     m.also = getattr(m, "also", []) + [O]
     if a.buffer_swap and any("device" in by_mem for by_mem in colls.values()):
         sys.exit("--buffer-swap: give host models only")
-    feats = ["N", "ppn", "p", "m", "pof2"] if a.node_aware else ["p", "m", "pof2"]
-    if a.features:
-        key = {"comm_size": "p", "msg_size": "m", "pof2": "pof2", "num_nodes": "N", "ppn": "ppn"}
-        bad = [f for f in a.features.split(",") if f not in key]
-        if bad:
-            sys.exit(f"--features: unknown {', '.join(bad)} (comm_size, msg_size, pof2, num_nodes, ppn)")
-        feats = [key[f] for f in a.features.split(",")]
+    try:
+        feats = parse_features(a.features, a.node_aware)
+    except ValueError as e:
+        sys.exit(f"--features: {e}")
     names = dict(CSEL_NAME, m=a.size_condition)
     override = {}
     for kv in a.param:
