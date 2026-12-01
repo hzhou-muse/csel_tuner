@@ -32,15 +32,10 @@ def test_rule():
     pm = param_map.default("allgather", "recexch_doubling")
     assert pm.theta(768, 512, 96) == {"k": 2, "single_phase_recv": 1}
     assert pm.theta(768, 32 * K, 96) == {"k": 768, "single_phase_recv": 1}       # Kl = 0: flat, k = p
-    # allgather recexch k > 8 asserts in MPICH unless p is a power of k (R4): refused as a constant,
-    # left out of the candidates
-    try:
-        param_map.default("allgather", "recexch_doubling", **{"multi.Kl": 16})
-        assert False, "R4"
-    except ValueError as e:
-        assert "R4" in str(e)
+    # every k below p is a candidate, allgather recexch k > 8 too (an MPICH with pmodels/mpich#8205)
+    assert param_map.default("allgather", "recexch_doubling", **{"multi.Kl": 16}).theta(768, 32 * K, 96)["k"] == 16
     sp = radix.spec("allgather", "recexch_doubling")
-    assert radix.kcands(sp, 96) == [2, 3, 4, 5, 6, 8, 96] and 16 in radix.kcands(sp, 256)
+    assert radix.kcands(sp, 96) == [2, 3, 4, 5, 6, 8, 16, 32, 96]
     assert radix.kcands(radix.spec("alltoall", "k_brucks"), 12) == [2, 3, 4, 5, 6, 8, 12]
     # the topology form needs ppn; another form picked by --set gets that form's constants
     assert param_map.default("allreduce", "recexch").needs_ppn
@@ -62,42 +57,42 @@ def test_rule():
 # param_radix.py or to the schedules in sched_model.py that changes any of these values must bump
 # param_radix.VERSION and update the table.
 PINNED = {
-    ('allgather', 'k_brucks'): ('2251c2bc45f145c8', {
+    ('allgather', 'k_brucks'): ('aa06d51312b8f778', {
         (1, 12): [5, 5, 12, 12, 12, 12, 12],
         (1, 96): [5, 5, 96, 96, 96, 96, 96],
         (2, 1): [2, 2, 2, 2, 2, 2, 2],
         (8, 1): [3, 8, 8, 8, 8, 8, 8],
         (8, 96): [3, 16, 16, 16, 16, 16, 16],
     }),
-    ('allgather', 'recexch_doubling'): ('ce7e7133dd03ddd2', {
+    ('allgather', 'recexch_doubling'): ('b39a2d2540f752ac', {
         (1, 12): [(2, 1), (2, 1), (12, 1), (12, 1), (12, 1), (12, 1), (12, 1)],
         (1, 96): [(2, 1), (2, 1), (96, 1), (96, 1), (96, 1), (96, 1), (96, 1)],
         (2, 1): [(2, 1), (2, 1), (2, 1), (2, 1), (2, 1), (2, 1), (2, 1)],
         (8, 1): [(2, 1), (2, 1), (8, 1), (8, 1), (8, 1), (8, 1), (8, 1)],
         (8, 96): [(2, 1), (2, 1), (768, 1), (768, 1), (768, 1), (768, 1), (768, 1)],
     }),
-    ('allreduce', 'recexch'): ('8aad966e7ecdfdf7', {
+    ('allreduce', 'recexch'): ('71c5882a6573d770', {
         (1, 12): [(2, 1), (2, 1), (2, 1), (2, 1), (2, 1), (2, 1), (2, 1)],
         (1, 96): [(2, 1), (2, 1), (2, 1), (2, 1), (2, 1), (2, 1), (2, 1)],
         (2, 1): [(2, 1), (2, 1), (2, 1), (2, 1), (2, 1), (2, 1), (2, 1)],
         (8, 1): [(8, 1), (8, 1), (8, 1), (8, 1), (2, 1), (2, 1), (2, 1)],
         (8, 96): [(4, 1), (4, 1), (4, 1), (4, 1), (2, 1), (2, 1), (2, 1)],
     }),
-    ('alltoall', 'k_brucks'): ('6dbbac5e806c5dc2', {
+    ('alltoall', 'k_brucks'): ('4503ada374358f77', {
         (1, 12): [4, 4, 12, 12, 12, 12, 12],
         (1, 96): [2, 16, 96, 96, 96, 96, 96],
         (2, 1): [2, 2, 2, 2, 2, 2, 2],
         (8, 1): [8, 8, 8, 8, 8, 8, 8],
         (8, 96): [6, 6, 32, 768, 768, 768, 768],
     }),
-    ('igather', 'tsp_tree'): ('bdb431ebf281e5aa', {
+    ('igather', 'tsp_tree'): ('341f64db90e14afd', {
         (1, 12): [12, 12, 12, 12, 12, 12, 12],
         (1, 96): [16, 16, 16, 16, 16, 16, 16],
         (2, 1): [2, 2, 2, 2, 2, 2, 2],
         (8, 1): [2, 8, 8, 8, 8, 8, 8],
         (8, 96): [6, 32, 32, 768, 768, 768, 768],
     }),
-    ('iscatter', 'tsp_tree'): ('4aa7e76d4ab10683', {
+    ('iscatter', 'tsp_tree'): ('8d487da1d2285b97', {
         (1, 12): [12, 12, 12, 12, 12, 12, 12],
         (1, 96): [16, 16, 16, 16, 16, 16, 16],
         (2, 1): [2, 2, 2, 2, 2, 2, 2],
@@ -108,7 +103,7 @@ PINNED = {
 
 
 def test_rule_pinned():
-    check_pinned("radix", 1, PINNED)
+    check_pinned("radix", 2, PINNED)
 
 
 def test_twins():
