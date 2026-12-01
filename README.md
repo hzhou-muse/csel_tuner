@@ -9,9 +9,8 @@ per node) and message sizes, models where each algorithm wins, and writes a
 decision tree in MPICH's collective-selection JSON format (CSEL).
 
 ```
-bin/algoparam --op bcast --also ibcast,allgather ...  tuned parameters (optional)  ->  cg.model
 bin/collmodel --plan --colls ... --catalog CAT      the units and their stages
-bin/collmodel --colls bcast,allreduce:all --algs all --max-stage 1 [--param-map cg.model] ...  measure  ->  m1.model
+bin/collmodel --colls bcast,allreduce:all --algs all --max-stage 1 ...  measure  ->  m1.model
 bin/collmodel --model m1.model --max-stage 2 --inner-selection t1.json ...  add  ->  m2.model
 bin/colltree m2.model                               decision trees, one file  ->  tuning.json
 MPIR_CVAR_COLL_SELECTION_JSON_FILE=tuning.json mpiexec ... ./app
@@ -69,28 +68,25 @@ stages.
 - [docs/design.md](docs/design.md): the workflow, the architecture, a map
   of the code, and the designs of its parts: the server and its
   measurement method, the samplers and the tree, restriction sets and
-  stages, models over several runs, param maps, synthetic runs.
+  stages, models over several runs, algorithm parameters, synthetic runs.
 - [docs/model_file.md](docs/model_file.md): the model file format
-  (collmodel/7 text and collparam/1; converters for the older formats).
-- [docs/param_maps.md](docs/param_maps.md): the param map rules for the
-  parameterized algorithms (rings, trees, radix k), how to calibrate them
-  on a new system and how to validate them.
+  (collmodel/7 text; converters for the older formats).
 
 ## Layout
 
 ```
-bin/          collmodel, colltree, algoparam; check_server_launch, check_catalog_algorithms;
+bin/          collmodel, colltree; check_server_launch, check_catalog_algorithms;
               generate_plan_sets, run_plan_set, check_plan_results, score_plan_results
 csel_tuner/   Python package, top down: campaign (a collmodel invocation), run_unit (one unit's run:
               journal, transport, strategies), variant (one collective under one variant), algo_model
-              (one algorithm's data and fit: algo_model, algo_param_model), coll_algo (algorithm identity, catalog), algo_params
-              (param maps; the rules param_*, sched_model), model_file (the file); builders single (v1), multi (v2), tree (v3),
+              (one algorithm's data and fit), coll_algo (algorithm identity, catalog), model_file (the file);
+              builders single (v1), multi (v2), tree (v3),
               server driver, synthetic (a stand-in server for tests), interp, restriction kinds and
               input variants (kinds), restrict, stages
 tools/        converters of older model files (convert_v6, convert_legacy)
 server/       mpisrv.def, macros/*.def, colls/*.def (benchmark server, MyDef; generates mpisrv.c), gpu.c, Makefile
 launch/       config.sh, sites/*.sh
-docs/         csel_campaign.md, design.md, usage.md, model_file.md, param_maps.md
+docs/         csel_campaign.md, design.md, usage.md, model_file.md
 skills/       csel-tuner-batch: batch strategies and kit templates, as a Claude Code skill
 tests/        quick checks
 ```

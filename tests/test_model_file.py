@@ -10,9 +10,7 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, REPO)
 sys.path.insert(0, os.path.join(REPO, "tests"))
 from csel_tuner import model_file  # noqa: E402
-from csel_tuner.algo_params import param_map  # noqa: E402
-from csel_tuner.coll_algo import catalog_entry, coll_algo  # noqa: E402
-from csel_tuner.variant import default_tags, param_variant  # noqa: E402
+from csel_tuner.variant import default_tags  # noqa: E402
 from helpers import model, named, variant  # noqa: E402
 
 INNER = '{"name=main": {"any": {"algorithm=MPIR_Bcast_intra_binomial": {}}}}\n'
@@ -26,7 +24,6 @@ def unit():
     ring = model(m, "ring")
     smp = model(m, "smp", {"restrictions": ["pof2"], "inner": ["allgather-intra@comm"]}, tree=INNER)
     cg = model(m, "circ_graph", {"params": {"chunk_size": 65536, "q_len": 8}})
-    pm = m.model(coll_algo(catalog_entry("allgatherv", "circ_graph", {}), param_map.default("allgather", "circ_graph")))
     nb = model(m, "nb")
     m.masks = {(1, 2): 2, (1, 3): 0, (1, 4): 2, (2, 4): 0}
     m.notes = ["N=2 ppn=4: conditions pof2 not decided, taken as false", ""]
@@ -37,7 +34,6 @@ def unit():
     ring.data.add_meas(j0, 1, 2, 1, [1.25, 1.5, 270], 10.0)["t_us"][2] = 270     # an int (older JSON) stays one
     smp.data.add_meas(j0, 2, 4, 4, [3.0], 12.5)
     cg.data.add_meas(j0, 2, 4, 2, [2.0], 1.0)
-    pm.data.add_meas(j1, 2, 4, 2, [2.5], 1.0)
     ring.data.add_meas(j1, 1, 3, 2, [2.0], 11.0, anchor=True, growth=True)
     ring.data.add_meas(j1, 2, 4, 4, [4.0], 11.0, growth=True)
     for n, p in lays:
@@ -68,8 +64,6 @@ def test_roundtrip():
     assert back.current("smp").algo.inner.tree == INNER and back.left_out() == ["nb"]
     assert back.masks == m.masks and back.sizes == SIZES
     assert np.allclose(back.predict("ring", 2, 3), m.predict("ring", 2, 3))
-    pm = [x for x in back.by_name("circ_graph") if isinstance(x.algo.theta, param_map)][0]
-    assert pm.algo.theta.hash == param_map.default("allgather", "circ_graph").hash
 
 
 def test_hand_edited():
@@ -100,9 +94,9 @@ def test_errors():
     fails(text.replace("      meas 1 2 1 ", "      meas 1 2 1 x"), "meas")
     fails(text.replace("\n  conditions", "\n  condition"), "unknown unit line")
     fails(text.replace("mask 1x2 2", "mask 8x8 2"), "not one of its layouts")
-    fails(text.replace(" map=circ_graph@", " map=circ_graph@0"), "its key is")
+    fails(text.replace(" theta=chunk_size:65536,q_len:8", " theta=q_len:8,chunk_size:65536"), "its key is")
     fails(text.replace("@end\n", "@end\n  note stray\n"), "outside a block")
-    fails("bcast", "not a collmodel/7 or collparam/1 file")
+    fails("bcast", "not a collmodel/7 file")
     m = unit()
     model(m, "two words")
     try:
@@ -142,8 +136,27 @@ def test_sections():
     fails(head + no_fit.replace("    @data\n", "") + tail, "meas line in @algo (it belongs in @data)")
     fails(head + ring.replace("    @data\n", "") + tail, "meas line in @fit (it belongs in @data)")
     fails(head + no_fit + tail.replace("    @fit\n", "    @fit x\n", 1), "@fit takes nothing")
-    fails(text.replace("\n    map {", "\n    @fit\n    map {"), "in @fit of a selection file")
-    fails(head + ring.replace("    info ", "    map {}\n    info ") + tail, "without map= in its key")
+
+
+def test_param_maps_refused():
+    text = model_file.dumps([unit()], created="T")
+    head, ring, tail = algo_text(text, "ring")
+    rule = '{"rule":"circ_graph","version":1,"consts":{}}'
+    fails(head + ring.replace("    info ", "    map %s\n    info " % rule) + tail, "a map line: rule-based param maps")
+    fails(head + ring.replace("      meas ", "      map %s\n      meas " % rule, 1) + tail,
+          "a map line: rule-based param maps")
+    fails(head + ring.replace("  @algo ring", "  @algo ring map=circ_graph@0123") + tail,
+          "map=circ_graph@0123: rule-based param maps")
+    fails("collparam/1 created=T\n", "a collparam/1 file: rule-based param maps")
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, "maps.model")
+        open(path, "w").write("collparam/1 created=T\n")
+        for call in (lambda: model_file.load(path), lambda: model_file.append(path, unit())):
+            try:
+                call()
+                assert False, "a collparam/1 file"
+            except ValueError as e:
+                assert "collparam/1" in str(e), str(e)
 
 
 def test_truncated_and_merge():
@@ -170,19 +183,7 @@ def test_truncated_and_merge():
         assert abs(2 ** ring.fit.curves[(1, 2)][0] - 8.0) < 1e-9
 
 
-def test_param_file_and_append():
-    v = param_variant(dict(default_tags("bcast")), [(2, 4)], {"N": [1, 2], "ppn": [1, 4], "m": [1, 1 << 20]})
-    x = v.model(coll_algo(catalog_entry("bcast", "circ_graph", {})))
-    x.fit = param_map.default("bcast", "circ_graph")
-    j = v.add_job({"start": 0})
-    x.data.add_meas(j, 2, 4, 1024, [5.0], 1.0, params={"q_len": 8, "chunk_size": 4096})
-    x.data.add_meas(j, 2, 4, 1024, [6.0], 1.0, anchor=True, params={"q_len": 4, "chunk_size": 8192})
-    text = model_file.dumps([v], header=model_file.PARAM, created="T")
-    assert text.startswith("collparam/1 ") and "\n    @data\n      params chunk_size q_len\n" in text
-    assert "\n      meas 2 4 1024 1.0 0 a 8192 4 6.0\n" in text and "\n    @fit\n      map {" in text
-    back = roundtrip(text)
-    assert isinstance(back, param_variant) and back.by_name("circ_graph")[0].fit.hash == x.fit.hash
-    assert back.by_name("circ_graph")[0].data.meas == x.data.meas
+def test_append():
     with tempfile.TemporaryDirectory() as tmp:
         path = os.path.join(tmp, "m.model")
         model_file.append(path, unit())
@@ -190,11 +191,6 @@ def test_param_file_and_append():
         assert open(path).read().count("---- tree ") == 1
         (u,) = model_file.load(path)
         assert len(u.jobs) == 2 and len(u.runs) == 1        # the same block twice: once
-        try:
-            model_file.append(path, v)
-            assert False, "a parameter block in a selection file"
-        except ValueError as e:
-            assert "collmodel/7" in str(e)
         json.dump({"format": "collmodel/5", "units": []}, open(path, "w"))
         try:
             model_file.load(path)
@@ -208,6 +204,7 @@ if __name__ == "__main__":
     test_hand_edited()
     test_errors()
     test_sections()
+    test_param_maps_refused()
     test_truncated_and_merge()
-    test_param_file_and_append()
+    test_append()
     print("ok")

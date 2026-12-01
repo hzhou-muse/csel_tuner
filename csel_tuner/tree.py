@@ -133,7 +133,7 @@ def select(root, x):
     return node.alg
 
 
-def json_tree(root, alg_names, leaf, names=CSEL_NAME, at_node=None):
+def json_tree(root, alg_names, leaf, names=CSEL_NAME):
     def obj(node):
         out = {}
         cur = node
@@ -155,25 +155,13 @@ def json_tree(root, alg_names, leaf, names=CSEL_NAME, at_node=None):
                     del out[last]
             out[cond] = val
             cur = right
-        val = at_node(alg_names[cur.alg], cur) if at_node else None
-        if val is None:
-            lf = leaf(alg_names[cur.alg])
-            val = lf if isinstance(lf, str) else {lf[0]: lf[1]}
+        lf = leaf(alg_names[cur.alg])
+        val = lf if isinstance(lf, str) else {lf[0]: lf[1]}
         if not out:
             return val
         out["any"] = val
         return out
     return obj(root)
-
-
-def label_tree(X, labels, names):
-    kinds = sorted(set(labels))
-    if len(kinds) < 2:
-        return None
-    k = {v: i for i, v in enumerate(kinds)}
-    L = np.ones((len(labels), len(kinds)))
-    L[np.arange(len(labels)), [k[v] for v in labels]] = 0.0
-    return fit_tree(X, L, names, min_gain=0.0)
 
 
 def set_masks(trees, coll):

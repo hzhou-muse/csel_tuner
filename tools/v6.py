@@ -11,10 +11,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 
 from csel_tuner.algo_model import algo_fit  # noqa: E402
-from csel_tuner.algo_params import param_map  # noqa: E402
 from csel_tuner.coll_algo import catalog_entry, coll_algo, file_hash  # noqa: E402
 from csel_tuner.kinds import RECIPES, canon_condition  # noqa: E402
-from csel_tuner.variant import param_variant, select_variant, tag_key, tag_str  # noqa: E402
+from csel_tuner.model_file import NO_MAPS  # noqa: E402
+from csel_tuner.variant import select_variant, tag_key, tag_str  # noqa: E402
 
 FIT_VERSION = 2          # 2: the penalty a(m) of each algorithm stored; 1 refits it on load
 
@@ -464,10 +464,6 @@ def flat_tags(tags):
     return dict({"coll": out.pop("coll")}, **out)
 
 
-def map_of(alg, d):
-    return param_map.from_dict(alg, {k: v for k, v in d.items() if k != "hash"})
-
-
 def entry_of(op, name, info):
     keys = {}
     if info.get("leaf"):
@@ -479,28 +475,9 @@ def entry_of(op, name, info):
     return catalog_entry(op, name, keys)
 
 
-def param_from_v6(d, path=""):
-    tags = flat_tags(d["tags"])
-    tags.pop("kind")
-    v = param_variant(tags, d["layouts"], d["domain"], [canon_condition(c) for c in d["conditions"]])
-    v.notes, v.runs, v.jobs = list(d.get("notes", [])), list(d.get("runs", [])), list(d["data"]["jobs"])
-    names = list(d["algorithms"]) + [r["alg"] for r in d["data"]["measurements"] if r["alg"] not in d["algorithms"]]
-    for name in dict.fromkeys(names):
-        info = d["algorithms"].get(name) or {}
-        x = v.model(coll_algo(entry_of(tags["coll"], name, info)))
-        x.data.meas = [{k: val for k, val in r.items() if k not in ("alg", "inner")}
-                       for r in d["data"]["measurements"] if r["alg"] == name]
-        if info.get("param_map"):
-            try:
-                x.fit = map_of(name, info["param_map"])
-            except ValueError:
-                x.stale_map = info["param_map"]
-    return v
-
-
 def variant_from_v6(d, path=""):
     if d["tags"].get("kind") == "param_map":
-        return param_from_v6(d, path)
+        raise ValueError("a param-map unit (kind=param_map): " + NO_MAPS)
     tags = flat_tags(d["tags"])
     op = tags["coll"]
     v = select_variant(tags, d["layouts"], d["domain"], [canon_condition(c) for c in d["conditions"]])
@@ -521,7 +498,9 @@ def variant_from_v6(d, path=""):
     for name in names:
         info = d["algorithms"].get(name) or {}
         entry = entry_of(op, name, info)
-        theta = map_of(name, info["param_map"]) if info.get("param_map") else info.get("params")
+        if info.get("param_map"):
+            raise ValueError("%s: measured at a param map: %s" % (name, NO_MAPS))
+        theta = info.get("params")
         fit_inner = fit.get("inner", {}).get(name)
 
         def algo_under(h):
@@ -557,8 +536,6 @@ def variant_from_v6(d, path=""):
 
 
 def variant_to_v6(v):
-    if isinstance(v, param_variant):
-        return param_to_v6(v)
     r6 = lambda x: [round(float(y), 6) for y in x]
     rn = lambda x: None if x is None else r6(x)
     fitted = v.fitted()
@@ -574,8 +551,6 @@ def variant_to_v6(v):
                 "mask": algo.mask(v.conditions), "inner": [str(i) for i in e.inner]}
         if isinstance(algo.theta, dict):
             info["params"] = algo.theta
-        elif algo.theta is not None:
-            info["param_map"] = algo.theta.to_dict()
 
         algorithms[name] = info
         inner_of = {}
@@ -608,20 +583,3 @@ def variant_to_v6(v):
         "data": {"jobs": v.jobs, "measurements": meas, "prechecks": pre, "inner_files": trees},
         "fit": fit, "runs": v.runs,
     }
-
-
-def param_to_v6(v):
-    tags = {"coll": v.coll, "variant": {k: v.tags[k] for k in RECIPES if k in v.tags}}
-    tags.update({k: val for k, val in v.tags.items() if k != "coll" and k not in RECIPES}, kind="param_map")
-    algorithms, meas = {}, []
-    for x in v.models.values():
-        info = {"leaf": x.algo.entry.keys.get("func_name"), "restrictions": [], "mask": 0, "inner": []}
-        if x.fit is not None:
-            info["param_map"] = x.fit.to_dict()
-        algorithms[x.name] = info
-        meas += [dict(r, alg=x.name) for r in x.data.meas]
-    return {"tags": tags, "what": "%s-latency" % v.coll, "sizes": [1], "domain": v.domain,
-            "layouts": [list(l) for l in v.layouts], "conditions": v.conditions, "algorithms": algorithms,
-            "layout_masks": [[l[0], l[1], 0] for l in v.layouts], "left_out": [], "notes": v.notes,
-            "data": {"jobs": v.jobs, "measurements": meas, "prechecks": [], "inner_files": {}},
-            "fit": {"version": FIT_VERSION, "inner": {}, "curves": {}, "penalty": {}}, "runs": v.runs}

@@ -9,7 +9,6 @@ from collections import deque
 import numpy as np
 
 from . import model_file
-from .algo_params import load_maps, model_maps
 from .coll_algo import GENERAL, catalog, catalog_entry, coll_algo, file_hash
 from .coll_algo import tree_text as inner_text_of
 from .kinds import classify, is_device, is_rooted
@@ -43,11 +42,11 @@ OLD_OPS = {"bcast": 1, "allreduce": 4, "reduce": 4, "ireduce": 4, "iallreduce": 
 
 SAME_ON_RESUME = ["mode", "op", "algs", "seed", "batches", "sync", "prune", "nodes", "ppn_max", "max_m", "counts", "inplace",
                   "compositional", "probe_m", "base", "inner", "layouts", "anchors", "mem", "exclude_algs",
-                  "growth", "grid_nodes", "max_stage", "param_maps"]
+                  "growth", "grid_nodes", "max_stage"]
 
 
 RESUME_DEFAULTS = {"mem": "host", "exclude_algs": "", "counts": "uniform", "inplace": False, "grid_nodes": None,
-                   "max_stage": None, "param_maps": {}}       # for journals written before the setting existed
+                   "max_stage": None}       # for journals written before the setting existed
 
 
 class Terminated(Exception):
@@ -84,16 +83,11 @@ class coll_unit:
             if self.base is None:
                 sys.exit(f"--model {a.model}: no unit {tag_str(self.tags)} (its units: "
                          + "; ".join(tag_str(u.tags) for u in mf) + ")")
-        a.maps = param_maps(a, self.base)
         a.inner_text = open(a.inner_selection).read() if a.inner_selection else None
         self.inner_hash = file_hash(inner_text_of(a.inner_text)) if a.inner_text else None
         self.journal = journal = Journal(a.log, a.resume)
         t = synthetic(a) if a.synthetic else live(a, self.shared)
         send, self.make_req, probe, self.layouts, sizes, self.nodes, ppn_max, max_m, meta, self.srv = t
-        for pm in a.maps.values():
-            w = pm.check(a.cvar_values, is_device(a.launch))
-            if w:
-                print("warning: " + w, file=sys.stderr)
         # the unit's budget in node-hours (--budget-h is wall hours; none: until the builder stops)
         a.budget = a.budget_node_h if a.budget_node_h is not None else \
             a.budget_h * self.nodes if a.budget_h is not None else math.inf
@@ -147,8 +141,7 @@ class coll_unit:
                 "base": model_file.sha256_of(a.model)[:16] if a.model else None, "inner": self.inner_hash,
                 "layouts": a.layouts, "anchors": a.anchors if a.model else None, "mem": a.launch,
                 "counts": a.counts, "inplace": a.inplace, "tags": self.tags, "growth": growth_spec(a),
-                "grid_nodes": a.grid_nodes, "max_stage": a.max_stage,
-                "param_maps": {alg: pm.hash for alg, pm in sorted(a.maps.items())}}
+                "grid_nodes": a.grid_nodes, "max_stage": a.max_stage}
 
     def on_reply(self, req, rep, j):
         jid = self.this_job if j is None else self.a._jobs_before + j
@@ -402,6 +395,8 @@ class Journal:
 
 
 def resume_check(jobs, job):
+    if any(e.get("param_maps") for e in jobs):
+        return "the journal's run measured algorithms at param maps: " + model_file.NO_MAPS, set()
     first = jobs[0]
     diff = [k for k in SAME_ON_RESUME if k not in ("algs", "exclude_algs")
             and first.get(k, RESUME_DEFAULTS.get(k)) != job.get(k, RESUME_DEFAULTS.get(k))]
@@ -506,8 +501,7 @@ def live(a, shared=None):
             m = 0
         if alg in min_count:
             m = max(m, elem * (1 << ((n * ppn).bit_length() - 1)))
-        theta = a.maps[alg].req_cvars(a.op, n * ppn, m, ppn) if alg in a.maps else {}
-        return dict(op=a.op, m=m, p=n * ppn, ppn=ppn, batches=a.batches, sync=a.sync, **counts, **sel(alg), **theta)
+        return dict(op=a.op, m=m, p=n * ppn, ppn=ppn, batches=a.batches, sync=a.sync, **counts, **sel(alg))
 
     def retrying(call):
         for attempt in range(3):
@@ -576,8 +570,7 @@ def synthetic(a):
         counts["inplace"] = 1
 
     def make_req(n, ppn, alg, m):
-        theta = a.maps[alg].req_cvars(a.op, n * ppn, m, ppn) if alg in a.maps else {}
-        return dict(op=a.op, alg=alg, m=m, p=n * ppn, ppn=ppn, batches=a.batches, **counts, **theta)
+        return dict(op=a.op, alg=alg, m=m, p=n * ppn, ppn=ppn, batches=a.batches, **counts)
     meta = {"synthetic": {"seed": a.seed, "costs": costs}}
     return srv.send, make_req, srv.probe, layouts, sizes, nodes, ppn_max, max(sizes), meta, None
 
@@ -665,20 +658,17 @@ def catalog_algs(a):
 
 def run_algo(a, model, name, entry=None):
     entry = entry or catalog_entry(a.op, name, {})
-    theta = a.maps.get(name)
-    if theta is None:
-        params, missing = entry.params(a.cvar_values) if a.cvar_values is not None else (None, [])
-        if missing:
-            print(f"{name}: the server reports no {', '.join(missing)}; its leaf parameters are not recorded",
+    theta, missing = entry.params(a.cvar_values) if a.cvar_values is not None else (None, [])
+    if missing:
+        print(f"{name}: the server reports no {', '.join(missing)}; its leaf parameters are not recorded",
+              file=sys.stderr)
+        theta = None
+    old = next((x.algo.theta for x in model.by_name(name) if isinstance(x.algo.theta, dict)), None)
+    if old is not None:
+        if theta is not None and theta != old:
+            print(f"{name}: measured with parameters {old}, the server now has {theta}; keeping the model's",
                   file=sys.stderr)
-            params = None
-        old = next((x.algo.theta for x in model.by_name(name) if isinstance(x.algo.theta, dict)), None)
-        if old is not None:
-            if params is not None and params != old:
-                print(f"{name}: measured with parameters {old}, the server now has {params}; keeping the model's",
-                      file=sys.stderr)
-            params = old
-        theta = params
+        theta = old
     text = getattr(a, "inner_text", None)
     inner = coll_algo.auto(a.op, text) if entry.inner and text else None
     return coll_algo(entry, theta, inner)
@@ -699,34 +689,6 @@ def bind_algos(a, model):
         return x
     a.algo_of, a.model_of = algo_of, model_of
     return model_of
-
-
-def param_maps(a, base):
-    try:
-        have = model_maps(base) if base is not None else {}
-    except ValueError as e:
-        sys.exit(f"--model {a.model}: {e}")
-    given = {}
-    if a.param_map:
-        try:
-            given = load_maps(a.param_map, a.op, a.launch)
-        except (OSError, ValueError) as e:
-            sys.exit(f"--param-map {a.param_map}: {e}")
-        if not given:
-            print(f"--param-map {a.param_map}: no map for {a.op} on {a.launch} buffers; its algorithms run at "
-                  "their CVAR defaults", file=sys.stderr)
-    for alg, pm in given.items():
-        if alg in have and have[alg].hash != pm.hash:
-            sys.exit(f"--param-map: {a.op} {alg}: the model measured it at map {have[alg].hash} "
-                     f"({have[alg].describe()}), the file has {pm.hash} ({pm.describe()}); a new map needs a new "
-                     "model")
-        if alg not in have and base is not None and any(x.data.meas for x in base.by_name(alg)):
-            sys.exit(f"--param-map: {a.op} {alg}: the model measured it at its CVAR defaults; a map needs a new "
-                     "model")
-    out = dict(have, **given)
-    for alg, pm in sorted(out.items()):
-        print(f"{a.op} {alg}: measured at param map {pm.hash}: {pm.describe()}", file=sys.stderr)
-    return out
 
 
 def missing_inner(x, text):

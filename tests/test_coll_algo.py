@@ -5,7 +5,6 @@ import sys
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, REPO)
 
-from csel_tuner.algo_params import param_map  # noqa: E402
 from csel_tuner.coll_algo import catalog_entry, coll_algo, file_hash, parse_tree_restrictions  # noqa: E402
 
 BITS = ["inplace", "pof2", "hierarchical"]
@@ -25,8 +24,6 @@ def test_keys():
     assert coll_algo(binomial).key() == "binomial"
     assert coll_algo(cg, theta={"q_len": 8, "chunk_size": 65536}).key() == "circ_graph theta=chunk_size:65536,q_len:8"
     assert coll_algo(cg, theta={}).key() == "circ_graph"
-    pm = param_map.default("bcast", "circ_graph")
-    assert coll_algo(cg, theta=pm).key() == "circ_graph map=circ_graph@" + pm.hash
     tree = json.dumps({"name=bcast-intra-0": {"algorithm=MPIR_Bcast_intra_binomial": {}}})
     inner = coll_algo.auto("bcast", tree)
     assert inner.tree.endswith("\n")

@@ -13,7 +13,7 @@ GENERAL = {"nb": ("MPIR_Coll_nb", "i$coll-intra@comm"),
 class coll_algo:
     def __init__(self, entry, theta=None, inner=None, restrictions=None):
         self.coll, self.entry, self.tree = entry.op, entry, None
-        self.theta = dict(theta) if isinstance(theta, dict) else theta
+        self.theta = dict(theta) if theta is not None else None
         self.inner = inner
         self.restrictions = list(entry.restrictions if restrictions is None else restrictions)
         if inner is not None and not inner.is_auto:
@@ -47,8 +47,6 @@ class coll_algo:
         out = [self.name]
         if isinstance(self.theta, dict) and self.theta:
             out.append("theta=" + ",".join("%s:%s" % (k, json.dumps(self.theta[k])) for k in sorted(self.theta)))
-        elif self.theta is not None and not isinstance(self.theta, dict):
-            out.append("map=%s@%s" % (self.theta.rule, self.theta.hash))
         if self.inner is not None:
             out.append("inner=" + (file_hash(self.inner.tree) if self.inner.tree is not None else "auto"))
         if self.tree is not None:

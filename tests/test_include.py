@@ -166,9 +166,6 @@ def test_tools_report():
         lines = [x for x in err.getvalue().splitlines() if x.startswith(("merge:", "warning: bcast"))]
         assert len(lines) == 2 and "from %s onto the unit of %s" % (y, x) in lines[0], err.getvalue()
         assert "MPICH A" in lines[1] and "MPICH B" in lines[1]
-        r = subprocess.run([sys.executable, os.path.join(REPO, "bin", "algoparam"), "--refit", y, "--op", "bcast",
-                            "--out", os.path.join(tmp, "p.model")], capture_output=True, text=True)
-        assert "merge: bcast" in r.stderr, r.stderr
 
 
 if __name__ == "__main__":

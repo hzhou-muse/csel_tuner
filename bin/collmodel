@@ -39,7 +39,6 @@ def parse_args(argv):
     ap.add_argument("--catalog", metavar="PATH")
     ap.add_argument("--compositional")
     ap.add_argument("--probe-m", type=int, default=1024)
-    ap.add_argument("--param-map", metavar="MODEL")
     ap.add_argument("--inner-selection", metavar="JSON")
     ap.add_argument("--budget-h", type=float)
     ap.add_argument("--budget-node-h", type=float)
@@ -71,7 +70,7 @@ def parse_args(argv):
     g = ap.add_argument_group("synthetic")
     g.add_argument("--synthetic", action="store_true")
     g.add_argument("--synthetic-cost", action="append", default=[], metavar="ALG=MODEL")
-    ap.set_defaults(cvar_values=None, maps={})     # cvar_values from the server's info record, in live(); maps in run_unit
+    ap.set_defaults(cvar_values=None)     # cvar_values from the server's info record, in live()
     a = ap.parse_args(argv)
     if not a.out and not a.plan:
         ap.error("--out is required (except with --plan)")

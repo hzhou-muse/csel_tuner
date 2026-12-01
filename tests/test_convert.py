@@ -133,7 +133,6 @@ def test_combine_and_errors():
 
 def test_v6():
     from test_collection import OLD_INNER, bcast, ibcast
-    from test_params import param_unit
     cv6 = SourceFileLoader("convert_v6", os.path.join(REPO, "tools", "convert_v6.py")).load_module()
     with tempfile.TemporaryDirectory() as tmp:
         p = lambda x: os.path.join(tmp, x)
@@ -149,9 +148,12 @@ def test_v6():
         b["data"]["jobs"] = [{"start": 0}]
         v6.write(p("base.model"), [variant_to_v6(ibcast())], "T")
         v6.write(p("old.model"), [b], "T", [{"path": "base.model", "sha256": None}])
-        pu = variant_to_v6(param_unit())
+        pu = variant_to_v6(bcast())
         pu["tags"] = dict(pu["tags"], kind="param_map")
         v6.write(p("maps6.model"), [pu], "T")
+        mapped = variant_to_v6(bcast())
+        mapped["algorithms"]["nb"]["param_map"] = {"rule": "circ_graph", "version": 1, "consts": {}}
+        v6.write(p("mapped6.model"), [mapped], "T")
         tree_via_legacy([p("old.model"), "--out", p("t_old.json")])
         with redirect_stdout(io.StringIO()):
             cv6.main([p("old.model"), "--out", p("new.model")])
@@ -163,26 +165,17 @@ def test_v6():
         assert sorted(x.algo.inner.tree for x in nb) == sorted([OLD_INNER + "\n", other])
         new_nb = [x for x in nb if x.algo.inner.tree == other][0]
         assert set(new_nb.fit.curves) == {(2, 1), (2, 2)} and old_h not in new_nb.key()
-        try:
-            cv6.main([p("maps6.model"), "--out", p("x.model")])
-            assert False
-        except SystemExit as e:
-            assert "--params-out" in str(e), e
-        with redirect_stdout(io.StringIO()):
-            cv6.main([p("maps6.model"), "--out", p("x.model"), "--params-out", p("maps.model")])
-        assert model_file.format_of(p("maps.model")) == "collparam/1"
-        (u,) = model_file.load(p("maps.model"))
-        assert u.by_name("circ_graph")[0].fit.consts == param_map_consts(pu)
-        assert all("params" in r for r in u.by_name("circ_graph")[0].data.meas)
+        for path, what in (("maps6.model", "kind=param_map"), ("mapped6.model", "nb: measured at a param map")):
+            try:
+                cv6.main([p(path), "--out", p("x.model")])
+                assert False, path
+            except SystemExit as e:
+                assert what in str(e) and "no longer supported" in str(e), e
         try:
             model_file.load(p("old.model"))
             assert False
         except ValueError as e:
             assert "convert_v6.py" in str(e), e
-
-
-def param_map_consts(u):
-    return u["algorithms"]["circ_graph"]["param_map"]["consts"]
 
 
 if __name__ == "__main__":

@@ -36,6 +36,9 @@ def test_resume_check():
     old = job(["all"])
     del old["exclude_algs"]
     assert check([old], job(["all"], "a")) == (None, {"a"})
+    # a journal of a run with param maps (removed), and one that had none
+    assert "no longer supported" in check([job(["all"], param_maps={"circ_graph": "0123"})], job(["all"]))[0]
+    assert check([job(["all"], param_maps={})], job(["all"])) == (None, set())
 
 
 def test_journal_salvage():
