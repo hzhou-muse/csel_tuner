@@ -10,10 +10,23 @@ GENERAL = {"nb": ("MPIR_Coll_nb", "i$coll-intra@comm"),
            "buffer_swap": ("MPIR_Coll_buffer_swap", "$coll-intra@comm[gpu_local=0]")}
 
 
+def theta_str(theta):
+    return ",".join("%s:%s" % (k, json.dumps(theta[k], separators=(",", ":"))) for k in sorted(theta))
+
+
+def parse_theta(text):
+    out = {}
+    for kv in text.split(","):
+        k, _, x = kv.partition(":")
+        out[k] = json.loads(x)
+    return out
+
+
 class coll_algo:
-    def __init__(self, entry, theta=None, inner=None, restrictions=None):
+    def __init__(self, entry, theta=None, inner=None, restrictions=None, pmap=None):
         self.coll, self.entry, self.tree = entry.op, entry, None
         self.theta = dict(theta) if theta is not None else None
+        self.pmap = pmap            # algo_params.param_tree: its tuned parameters per point
         self.inner = inner
         self.restrictions = list(entry.restrictions if restrictions is None else restrictions)
         if inner is not None and not inner.is_auto:
@@ -22,7 +35,7 @@ class coll_algo:
     @classmethod
     def auto(cls, coll, tree=None, restrictions=()):
         self = cls.__new__(cls)
-        self.coll, self.entry, self.theta, self.inner = coll, None, None, None
+        self.coll, self.entry, self.theta, self.inner, self.pmap = coll, None, None, None, None
         self.tree = None if tree is None else tree_text(tree)
         self.restrictions = list(restrictions)
         return self
@@ -46,7 +59,9 @@ class coll_algo:
     def key(self):
         out = [self.name]
         if isinstance(self.theta, dict) and self.theta:
-            out.append("theta=" + ",".join("%s:%s" % (k, json.dumps(self.theta[k])) for k in sorted(self.theta)))
+            out.append("theta=" + theta_str(self.theta))
+        if self.pmap is not None:
+            out.append("map=" + self.pmap.key())
         if self.inner is not None:
             out.append("inner=" + (file_hash(self.inner.tree) if self.inner.tree is not None else "auto"))
         if self.tree is not None:

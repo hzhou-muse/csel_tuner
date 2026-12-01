@@ -8,10 +8,13 @@ import re
 import numpy as np
 
 from .algo_model import algo_fit
-from .coll_algo import catalog_entry, coll_algo, file_hash
-from .variant import select_variant, tag_str
+from .algo_params import param_tree
+from .coll_algo import catalog_entry, coll_algo, file_hash, parse_theta, theta_str
+from .variant import param_variant, select_variant, tag_str
 
-SELECT = "collmodel/7"
+SELECT, PARAM = "collmodel/7", "collparam/2"
+CLASSES = {SELECT: select_variant, PARAM: param_variant}
+FORMATS = {select_variant: SELECT, param_variant: PARAM}
 # the rule-based param maps' files and identities, removed (design.md section 12): refused with this note
 NO_MAPS = ("rule-based param maps (collparam/1 files, map=RULE@HASH algorithms) are no longer supported "
            "(design.md section 12)")
@@ -75,10 +78,10 @@ def read(path):
     fmt = format_of(path)
     if fmt == "collparam/1":
         raise ValueError("%s: a collparam/1 file: %s" % (path, NO_MAPS))
-    if fmt != SELECT:
-        raise ValueError("%s: %s; the tools read %s: convert it once (tools/convert_v6.py for "
+    if fmt not in CLASSES:
+        raise ValueError("%s: %s; the tools read %s and %s: convert it once (tools/convert_v6.py for "
                          "collmodel/6, tools/convert_legacy.py for the JSON formats)"
-                         % (path, "a %s file" % fmt if fmt else "not a model file", SELECT))
+                         % (path, "a %s file" % fmt if fmt else "not a model file", SELECT, PARAM))
     includes, blocks, notes = loads(_text(path), path)
     for b in blocks:
         b.origin = path
@@ -86,7 +89,7 @@ def read(path):
 
 
 def save(path, variants, includes=()):
-    text = dumps(variants, includes)
+    text = dumps(variants, includes, header=_header(variants))
     tmp = path + ".tmp"
     with open(tmp, "w") as f:
         f.write(text)
@@ -97,8 +100,8 @@ def append(path, v):
     if not os.path.exists(path) or os.path.getsize(path) == 0:
         return save(path, [v])
     fmt = format_of(path)
-    if fmt != SELECT:
-        raise ValueError("%s: a %s file; a %s block does not go into it" % (path, fmt, SELECT))
+    if fmt != FORMATS[type(v)]:
+        raise ValueError("%s: a %s file; a %s block does not go into it" % (path, fmt, FORMATS[type(v)]))
     have = set(re.findall(r"^---- tree ([0-9a-f]+) ----$", _text(path), re.M))
     lines = [ln for h, t in _trees([v]).items() if h not in have for ln in _tree_lines(h, t)]
     lines += _block_lines(v)
@@ -123,7 +126,7 @@ def format_of(path):
     if head[:2] == b"\x1f\x8b":
         head = gzip.decompress(open(path, "rb").read())[:64]
     word = head.lstrip().split(None, 1)[0].decode(errors="replace") if head.strip() else ""
-    if word in (SELECT, "collparam/1", "collmodel/6"):
+    if word in (SELECT, PARAM, "collparam/1", "collmodel/6"):
         return word
     try:
         d = json.load(open(path))
@@ -143,13 +146,21 @@ def _text(path):
     return raw.decode()
 
 
+def _header(variants):
+    kinds = {FORMATS[type(v)] for v in variants}
+    if len(kinds) > 1:
+        raise ValueError("selection and parameter units in one file")
+    return kinds.pop() if kinds else SELECT
+
+
 # ---- writer --------------------------------------------------------------------------
 
 
-def dumps(variants, includes=(), created=None):
+def dumps(variants, includes=(), header=SELECT, created=None):
     created = created or datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    out = ["%s created=%s" % (SELECT, created),
-           "# meas: N ppn m wall_us job flags(a: drift anchor, g: growth anchor) t_us...",
+    out = ["%s created=%s" % (header, created),
+           "# meas: N ppn m wall_us job flags(a: drift anchor, g: growth anchor)%s t_us..."
+           % (" theta" if header == PARAM else ""),
            "# precheck: N ppn ok job msg"]
     for inc in includes:
         out.append(" ".join(["include", _path_word(inc["path"])]
@@ -195,9 +206,10 @@ def _block_lines(v):
         u(("note " + n).rstrip())
     out += ["  job %d %s" % (i, _js(j)) for i, j in enumerate(v.jobs)]
     out += ["  run " + _js(r) for r in v.runs]
+    param = isinstance(v, param_variant)
     for x in v.models.values():
         out += ["  @algo " + _algo_header(x)] + ["    " + s for s in _algo_lines(x)]
-        for sec, lines in (("@fit", _fit_lines(x, grid)), ("@data", _data_lines(x))):
+        for sec, lines in (("@fit", _fit_lines(x, grid)), ("@data", _data_lines(x, param))):
             if lines:
                 out += ["    " + sec] + ["      " + s for s in lines]
     out.append("@end")
@@ -224,12 +236,16 @@ def _algo_lines(x):
         info = {"leaf": a.entry.keys.get("func_name"), "restrictions": a.restrictions,
                 "inner": [str(i) for i in a.entry.inner]}
     out.append("info " + _js(info))
+    if a.pmap is not None:
+        out.append("map " + _js(a.pmap.to_dict()))
     return out
 
 
 def _fit_lines(x, grid):
     out = []
-    if isinstance(x.fit, algo_fit) and x.fit.curves:
+    if isinstance(x.fit, param_tree):
+        out.append("fit " + _js(x.fit.to_dict()))
+    elif isinstance(x.fit, algo_fit) and x.fit.curves:
         if list(x.fit.sizes) != list(grid or []):
             out.append(" ".join(["grid"] + [_num(m) for m in x.fit.sizes]))
         p = x.fit.layout_model().a
@@ -240,10 +256,10 @@ def _fit_lines(x, grid):
     return out
 
 
-def _data_lines(x):
+def _data_lines(x, param=False):
     out = []
     for r in x.data.meas:
-        out.append(_meas_line(r))
+        out.append(_meas_line(r, param))
     for r in x.data.precheck:
         if "\n" in r["msg"]:
             raise ValueError("precheck message %r: one line in a model file" % r["msg"])
@@ -254,13 +270,23 @@ def _data_lines(x):
 _MEAS_KEYS = {"N", "ppn", "m", "t_us", "wall_us", "job", "anchor", "growth"}
 
 
-def _meas_line(r):
-    extra = set(r) - _MEAS_KEYS
+def _meas_line(r, param=False):
+    extra = set(r) - _MEAS_KEYS - ({"theta"} if param else set())
     if extra:
         raise ValueError("measurement %r: keys %s have no column in a model file" % (r, sorted(extra)))
+    if param and "theta" not in r:
+        raise ValueError("measurement %r: no theta in a parameter file" % (r,))
     flags = ("a" if r.get("anchor") else "") + ("g" if r.get("growth") else "")
+    th = [_theta_word(r["theta"])] if param else []
     return " ".join(["meas", "%d" % r["N"], "%d" % r["ppn"], _num(r["m"]), _num(r["wall_us"]), "%d" % r["job"],
-                     flags or "-"] + [_num(t) for t in r["t_us"]])
+                     flags or "-"] + th + [_num(t) for t in r["t_us"]])
+
+
+def _theta_word(theta):
+    w = theta_str(theta) if theta else "-"
+    if any(c.isspace() for c in w):
+        raise ValueError("theta %r: a value with blanks" % (theta,))
+    return w
 
 
 def _js(v):
@@ -336,8 +362,8 @@ def loads(text, path="<model>"):
             header = line.split(None, 1)[0]
             if header == "collparam/1":
                 fail("a collparam/1 file: " + NO_MAPS)
-            if header != SELECT:
-                fail("not a %s file" % SELECT)
+            if header not in CLASSES:
+                fail("not a %s or %s file" % (SELECT, PARAM))
             i += 1
             continue
         if line.startswith("---- tree ") and line.endswith(" ----"):
@@ -373,13 +399,13 @@ def loads(text, path="<model>"):
             fail("%r outside a block" % line.split()[0])
         i += 1
     if header is None:
-        raise ParseError("%s: empty, not a %s file" % (path, SELECT))
+        raise ParseError("%s: empty, not a %s or %s file" % (path, SELECT, PARAM))
     if start is not None:
         notes.append("warning: %s: the last block (line %d) has no @end (a write cut short); left out"
                      % (path, start + 1))
     blocks = []
     for s, e in spans:
-        blocks.append(_block(lines, s, e, trees, path))
+        blocks.append(_block(lines, s, e, CLASSES[header], trees, path))
     return includes, blocks, notes
 
 
@@ -399,7 +425,7 @@ def _include(rest, fail):
     return {"path": p, "sha256": h}
 
 
-def _block(lines, s, e, trees, path):
+def _block(lines, s, e, cls, trees, path):
     i = s
 
     def fail(msg):
@@ -407,7 +433,7 @@ def _block(lines, s, e, trees, path):
     tags = _keyvals(lines[s].strip()[len("@unit"):], fail)
     if "coll" not in tags or "launch" not in tags:
         fail("@unit without coll= and launch=")
-    v = select_variant(tags)
+    v = cls(tags)
     grid, masks, algo = None, {}, None
     for i in range(s + 1, e):
         line = lines[i].strip()
@@ -420,7 +446,8 @@ def _block(lines, s, e, trees, path):
                 if algo is not None:
                     _finish_algo(v, algo, grid, trees, fail)
                 algo = {"head": rest, "section": None, "seen": set(), "info": {}, "meas": [], "precheck": [],
-                        "curves": {}, "penalty": {}, "grid": None}
+                        "curves": {}, "penalty": {}, "grid": None, "map": None, "fit": None,
+                        "param": cls is param_variant}
             elif algo is None:
                 if key == "layouts":
                     v.layouts = sorted(tuple(_parse_lay(x)) for x in f)
@@ -460,7 +487,7 @@ def _block(lines, s, e, trees, path):
 _FLAGS = re.compile(r"^(a?)(g?)$")
 
 
-_SECTIONS = {None: ("info",), "@fit": ("grid", "penalty", "curve"), "@data": ("meas", "precheck")}
+_SECTIONS = {None: ("info", "map"), "@fit": ("grid", "penalty", "curve", "fit"), "@data": ("meas", "precheck")}
 
 
 def _algo_line(a, key, rest, f, fail):
@@ -473,14 +500,20 @@ def _algo_line(a, key, rest, f, fail):
         a["seen"].add(key)
         return
     sec = a["section"]
-    if key == "map":
+    if key == "map" and "rule" in json.loads(rest):
         fail("a map line: " + NO_MAPS)
+    if key == "map" and a["param"]:
+        fail("a map line in a parameter file (its fit is the fit line)")
+    if key == "fit" and not a["param"]:
+        fail("a fit line in a selection file (a param tree is a parameter file's fit)")
     if key not in _SECTIONS[sec]:
         where = [s or "@algo" for s in _SECTIONS if key in _SECTIONS[s]]
         fail("%s line in %s (it belongs in %s)" % (key, sec or "@algo", " or ".join(where))
              if where else "unknown @algo line %r" % key)
     if key == "info":
         a["info"] = json.loads(rest)
+    elif key in ("map", "fit"):
+        a[key] = param_tree.from_dict(json.loads(rest))
     elif key == "grid":
         a["grid"] = [_number(x) for x in f]
     elif key == "penalty":
@@ -490,13 +523,16 @@ def _algo_line(a, key, rest, f, fail):
     elif key == "curve":
         a["curves"][tuple(_parse_lay(f[0]))] = np.array([_number(x) for x in f[1:]])
     elif key == "meas":
-        if len(f) < 7:
-            fail("meas needs N ppn m wall_us job flags t_us...")
+        k = 1 if a["param"] else 0
+        if len(f) < 7 + k:
+            fail("meas needs N ppn m wall_us job flags %st_us..." % ("theta " if k else ""))
         fl = _FLAGS.match("" if f[5] == "-" else f[5])
         if not fl:
             fail("meas flags %r (a, g or -)" % f[5])
-        r = {"N": int(f[0]), "ppn": int(f[1]), "m": _number(f[2]), "t_us": [_number(x) for x in f[6:]],
+        r = {"N": int(f[0]), "ppn": int(f[1]), "m": _number(f[2]), "t_us": [_number(x) for x in f[6 + k:]],
              "wall_us": _number(f[3]), "job": int(f[4])}
+        if k:
+            r["theta"] = {} if f[6] == "-" else parse_theta(f[6])
         if fl.group(1):
             r["anchor"] = True
         if fl.group(2):
@@ -521,8 +557,14 @@ def _finish_algo(v, a, grid, trees, fail):
         if h not in trees:
             fail("%s: tree %s is not in the file" % (name, h))
         return trees[h]
-    if "map" in args:
+    if "map" in args and not args["map"].startswith("tree@"):
         fail("%s: map=%s: %s" % (name, args["map"], NO_MAPS))
+    if "map" in args and a["map"] is None:
+        fail("%s: map=%s without its map line" % (name, args["map"]))
+    if a["map"] is not None and "map" not in args:
+        fail("%s: a map line without map= in its key" % name)
+    if a["param"] and len(words) > 1:
+        fail("@algo %s: a parameter file names an algorithm alone" % a["head"].strip())
     if name == "auto":
         algo = coll_algo.auto(v.coll, tree(args["tree"]) if "tree" in args else None, info.get("restrictions", ()))
     else:
@@ -534,24 +576,21 @@ def _finish_algo(v, a, grid, trees, fail):
         if info.get("inner"):
             keys["inner"] = ",".join(info["inner"])
         entry = catalog_entry(v.coll, name, keys)
-        theta = None
-        if "theta" in args:
-            theta = {}
-            for kv in args["theta"].split(","):
-                k, _, x = kv.partition(":")
-                theta[k] = json.loads(x)
+        theta = parse_theta(args["theta"]) if "theta" in args else None
         inner = None
         if "inner" in args:
             inner = coll_algo.auto(v.coll, None if args["inner"] == "auto" else tree(args["inner"]))
-        algo = coll_algo(entry, theta, inner)
+        algo = coll_algo(entry, theta, inner, pmap=a["map"])
     want = a["head"].strip()
-    if algo.key() != " ".join(words):
+    if not a["param"] and algo.key() != " ".join(words):
         fail("@algo %s: its key is %r (edited?)" % (want, algo.key()))
     x = v.model(algo)
     if x.data.meas or x.data.precheck:
         fail("@algo %s twice in a block" % want)
     x.data.meas, x.data.precheck = a["meas"], a["precheck"]
-    if a["curves"]:
+    if a["param"]:
+        x.fit = a["fit"]
+    elif a["curves"]:
         sizes = a["grid"] or grid
         if not sizes:
             fail("%s: curves without a grid" % want)

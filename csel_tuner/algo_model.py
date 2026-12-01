@@ -57,6 +57,34 @@ class algo_model:
         return "algo_model(%s)" % self.key()
 
 
+class param_model:
+    # one algorithm's parameter campaign (a collparam/2 unit): measurements per (theta, layout, size)
+    # and the fitted param tree
+    def __init__(self, algo, data=None, fit=None):
+        self.algo = algo
+        self.data = data if data is not None else algo_data()
+        self.fit = fit
+
+    def key(self):
+        return self.algo.name
+
+    @property
+    def name(self):
+        return self.algo.name
+
+    @staticmethod
+    def meas_key(r):
+        return (r["N"], r["ppn"], r["m"], record_kind(r), tuple(sorted(r["theta"].items())))
+
+    def merge(self, later, jobmap=None):
+        self.data.merge(later.data, jobmap, self.meas_key)
+        if later.fit is not None:
+            self.fit = later.fit
+
+    def __repr__(self):
+        return "param_model(%s)" % self.name
+
+
 def record_kind(r):
     return "anchor" if r.get("anchor") else "growth" if r.get("growth") else "plain"
 
@@ -66,9 +94,11 @@ class algo_data:
         self.meas = list(meas or [])
         self.precheck = list(precheck or [])
 
-    def add_meas(self, job, n, ppn, m, t_us, wall_us, anchor=False, growth=False):
+    def add_meas(self, job, n, ppn, m, t_us, wall_us, anchor=False, growth=False, theta=None):
         rec = {"N": n, "ppn": ppn, "m": int(m), "t_us": [round(float(t), 4) for t in t_us],
                "wall_us": round(float(wall_us), 1), "job": job}
+        if theta is not None:
+            rec["theta"] = dict(theta)
         if anchor:
             rec["anchor"] = True
         if growth:

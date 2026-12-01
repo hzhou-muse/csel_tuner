@@ -1,6 +1,6 @@
 import json
 
-from .algo_model import algo_data, algo_fit, algo_model
+from .algo_model import algo_data, algo_fit, algo_model, param_model
 from .kinds import RECIPES, datatype, is_v, run_variant
 from .restrict import infer_mask, mem_known
 
@@ -234,6 +234,11 @@ class select_variant(coll_variant):
 
     def set_algs(self, mask):
         return [x.name for x in self.set_models(mask)]
+
+
+class param_variant(coll_variant):
+    # a collparam/2 unit: param_model per algorithm (keyed by name)
+    model_class = param_model
 
 
 # ---- a collection of variants ------------------------------------------------------
