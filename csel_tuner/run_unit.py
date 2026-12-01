@@ -9,7 +9,7 @@ from collections import deque
 import numpy as np
 
 from . import model_file
-from .algo_params import fits_in, mapped, point
+from .algo_params import clearing_json, fits_in, mapped, point
 from .coll_algo import theta_str
 from .param_candidates import TABLE, TWINS, canon
 from .coll_algo import GENERAL, catalog, catalog_entry, coll_algo, file_hash
@@ -435,8 +435,9 @@ def live(a, shared=None):
     from csel_tuner.server import Server, Timeout
     # a forced algorithm whose restriction fails must fail, not run the default
     env = {"MPIR_CVAR_COLLECTIVE_FALLBACK": "error"}
-    if a.inner_selection:
-        env["MPIR_CVAR_COLL_SELECTION_JSON_FILE"] = os.path.abspath(a.inner_selection)
+    sel_file = selection_file(a)
+    if sel_file:
+        env["MPIR_CVAR_COLL_SELECTION_JSON_FILE"] = sel_file
     env.update(kv.split("=", 1) for kv in a.env)
     several = len(a.algs) > 1 or bool(a.catalog) or bool(a.model)
     if a.switch != "request" and not several:
@@ -562,6 +563,19 @@ def live(a, shared=None):
             "library": info.get("library"), "hosts": info.get("hosts"),
             "topology_warnings": info.get("topology_warnings")}
     return send, make_req, probe, layouts, sizes, nodes, ppn_max, info["max_m"], meta, srv
+
+
+def selection_file(a):
+    # the tuning file the launch loads: the inner selection, with the params- trees of the tuned
+    # algorithms cleared (their parameters come by CVAR); --keep-param-trees: as it is
+    if getattr(a, "keep_param_trees", False):
+        return os.path.abspath(a.inner_selection) if a.inner_selection else None
+    inner = json.load(open(a.inner_selection)) if a.inner_selection else None
+    path = os.path.abspath(a.out + ".selection.json")
+    with open(path, "w") as f:
+        json.dump(clearing_json(inner), f, indent=1)
+        f.write("\n")
+    return path
 
 
 def synthetic(a):

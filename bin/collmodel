@@ -42,6 +42,7 @@ def parse_args(argv):
     ap.add_argument("--param-map", metavar="FILE")
     ap.add_argument("--require-maps", action="store_true")
     ap.add_argument("--import-params", action="store_true")
+    ap.add_argument("--keep-param-trees", action="store_true")
     ap.add_argument("--inner-selection", metavar="JSON")
     ap.add_argument("--budget-h", type=float)
     ap.add_argument("--budget-node-h", type=float)

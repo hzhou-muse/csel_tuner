@@ -25,6 +25,7 @@ def parse_args(argv=None):
     ap.add_argument("--plan", action="store_true")
     ap.add_argument("--req-s", type=float, metavar="SEC")
     ap.add_argument("--max-node-h", type=float)
+    ap.add_argument("--keep-param-trees", action="store_true")
     g = ap.add_argument_group("campaign")
     g.add_argument("--screen-nodes", type=int, default=3)
     g.add_argument("--screen-ppn", type=int, default=4)

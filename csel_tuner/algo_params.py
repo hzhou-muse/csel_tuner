@@ -2,7 +2,8 @@ import hashlib
 import json
 import math
 
-from .param_candidates import TWINS, cvar_name, cvars_of
+from .coll_algo import catalog_entry
+from .param_candidates import TABLE, TWINS, cvar_name, cvars_of
 
 # An algorithm's parameters as a function of the point: theta(p, m, N, ppn), a regret decision tree
 # over CSEL conditions fitted by algoparam (design.md section 12), with the trained domain and an
@@ -175,4 +176,20 @@ def fits_in(units, op, launch, tags=None):
         x = next((y for y in (src.models.values() if src is not None else ()) if y.name == salg), None)
         if x is not None and x.fit is not None:
             out[talg] = mapped(op, talg, x.fit, (sop, salg))
+    return out
+
+
+# ---- measuring by CVAR -----------------------------------------------------------------------
+
+
+def clearing_json(inner=None):
+    # MPICH applies an algorithm's parameter CVARs only when it has no params- tree, so a launch that
+    # sets parameters by CVAR loads the built-in trees of every tuned algorithm cleared ({}: its -0
+    # and -0-gpu); an inner selection's own params- trees stay, so inner calls run as that tuning file
+    # would (build it from the same param release as --param-map)
+    leaves = {catalog_entry(op, alg, {}).leaf for op, alg in list(TABLE) + list(TWINS)}
+    out = dict(inner or {})
+    for leaf in sorted(leaves):
+        for suffix in ("-0", "-0-gpu"):
+            out.setdefault("name=params-" + leaf + suffix, {})
     return out
