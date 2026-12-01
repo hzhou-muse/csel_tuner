@@ -22,7 +22,7 @@ class Node:
         return sum(l.cost for l in self.leaves())
 
 
-def best_split(node, X, R, names):
+def best_split(node, X, R, names, min_leaf=1):
     idx = node.idx
     Ri = R[idx]
     tot, tot2 = Ri.sum(axis=0), (Ri ** 2).sum(axis=0)
@@ -34,6 +34,7 @@ def best_split(node, X, R, names):
         o = np.argsort(x, kind="stable")
         xs = x[o]
         last = np.nonzero(xs[1:] != xs[:-1])[0]         # last position of each value but the largest
+        last = last[(last + 1 >= min_leaf) & (n - last - 1 >= min_leaf)]
         if not len(last):
             continue
         c1 = np.cumsum(Ri[o], axis=0)[last]
@@ -48,7 +49,7 @@ def best_split(node, X, R, names):
     return best
 
 
-def fit_tree(X, L, names, min_gain=1e-6, max_leaves=1024, max_depth=None):
+def fit_tree(X, L, names, min_gain=1e-6, max_leaves=1024, max_depth=None, min_leaf=1):
     R = L - L.min(axis=1, keepdims=True)
     n = len(R)
     root = Node(np.arange(n), R)
@@ -58,7 +59,7 @@ def fit_tree(X, L, names, min_gain=1e-6, max_leaves=1024, max_depth=None):
     def push(node):
         if max_depth is not None and node.lev >= max_depth:
             return
-        s = best_split(node, X, R, names)
+        s = best_split(node, X, R, names, min_leaf)
         if s and s[0] > min_gain * n:
             heapq.heappush(heap, (-s[0], id(node), node, s))
     push(root)
@@ -152,11 +153,12 @@ def fit(X, L, feats, a):
     if a.comm_grid:
         X["p"] = on_grid(X["p"], a.comm_grid)
     if a.max_depth is None:
-        t, path = prune_to(fit_tree(X, L, feats, max_leaves=a.max_leaves), a.tol, a.max_regret, a.leaf_cost)
+        t, path = prune_to(fit_tree(X, L, feats, max_leaves=a.max_leaves, min_leaf=getattr(a, "min_leaf", 1)),
+                           a.tol, a.max_regret, a.leaf_cost)
         t.depths = None
         return t, path
-    fits = {d: prune_to(fit_tree(X, L, feats, max_leaves=a.max_leaves, max_depth=d), a.tol, a.max_regret, a.leaf_cost)
-            for d in range(1, a.max_depth + 1)}
+    fits = {d: prune_to(fit_tree(X, L, feats, max_leaves=a.max_leaves, max_depth=d, min_leaf=getattr(a, "min_leaf", 1)),
+                        a.tol, a.max_regret, a.leaf_cost) for d in range(1, a.max_depth + 1)}
     table = [(d, *regret_stats(t), len(t.leaves())) for d, (t, _) in fits.items()]
     deepest = table[-1][2]
     if a.leaf_cost is not None:         # the depth that is worth its leaves at the same price
