@@ -1,367 +1,46 @@
 #!/usr/bin/env python3
 import argparse
-import datetime
-import json
 import os
-import shlex
 import sys
-import time
-
-import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
 sys.path.insert(0, REPO)
 
-from csel_tuner import model_file  # noqa: E402
-from csel_tuner.algo_params import (SCOPES, load_maps, param_map, parse_const, rule, rule_of, scope_of,  # noqa: E402
-                                    score_rule, scoped_fixed, size_str)
-from csel_tuner.coll_algo import catalog, catalog_entry, coll_algo  # noqa: E402
 from csel_tuner.kinds import is_device  # noqa: E402
-from csel_tuner.variant import default_tags, param_variant, put, tag_str  # noqa: E402
-
-VERSION = "algoparam 0.3"
-
-
-def scoped(a):
-    return getattr(a.mod, "SCOPED", False)
+from csel_tuner.param_campaign import plan, run  # noqa: E402
+from csel_tuner.tree import tree_args  # noqa: E402
 
 
-def fit_map(a, op, alg, measurements, fixed):
-    when = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    common = dict(op=op, tool=VERSION, set=dict(sorted(fixed.items())), time=when)
-    try:
-        if not scoped(a):
-            consts, report, lines = a.mod.fit(op, alg, None, measurements, fixed, a)
-            pm = param_map(alg, a.rule, consts, dict(report, **common), op)
-            return pm, [f"{op} {alg}: {pm.describe()}"] + lines
-        consts, report, lines = {}, {}, []
-        for s in SCOPES:
-            meas = [r for r in measurements if scope_of(r["N"]) == s]
-            fs = scoped_fixed(fixed, s)
-            if not meas:
-                consts[s] = a.mod.consts_for(op, alg, s, **fs)
-                report[s] = {"note": "no measurements in this scope: the rule's defaults"}
-                lines.append(f"  {s}: no measurements; the rule's defaults")
-                continue
-            consts[s], report[s], ls = a.mod.fit(op, alg, s, meas, fs, a)
-            lines += ls
-    except ValueError as e:
-        sys.exit(f"{op} {alg}: {e}")
-    pm = param_map(alg, a.rule, consts, dict(report, **common), op)
-    return pm, [f"{op} {alg}: {pm.describe()}"] + lines
-
-
-def load(path):
-    report = []
-    try:
-        vs = model_file.load(path, report)
-    except (OSError, ValueError) as e:
-        sys.exit(str(e))
-    for line in report:
-        print(line, file=sys.stderr)
-    return vs
-
-
-def unit_tags(a, op, alg, launch):
-    tags = default_tags(op, launch)
-    if scoped(a):
-        tags["alg"] = alg           # several mapped algorithms of one collective, a unit each
-    return tags
-
-
-def write(a, targets, launch, pm, meas, job, run, sizes, lays, nodes, ppn, leaf):
-    includes, f = [], []
-    if os.path.exists(a.out):
-        try:
-            includes, f, _ = model_file.read(a.out)
-        except ValueError as e:
-            sys.exit(f"--out {a.out}: {e}")
-    op0, alg0 = targets[0]
-    for i, (op, alg) in enumerate(targets):
-        fit = pm.fit if i == 0 else dict({"from": op0, "op": op}, **({"from_alg": alg0} if alg != alg0 else {}))
-        m_op = param_map(alg, pm.rule, pm.consts, fit, op)
-        tags = unit_tags(a, op, alg, launch)
-        u = param_variant(tags, lays, {"N": [1, nodes], "ppn": [1, ppn],
-                                       "m": [int(min(sizes or [1])), int(max(sizes or [1]))]})
-        x = u.model(coll_algo(catalog_entry(op, alg, {"func_name": leaf[(op, alg)]} if leaf.get((op, alg)) else {})))
-        x.fit = m_op
-        if i == 0:
-            u.jobs = list(job) if isinstance(job, list) else ([job] if job else [])
-            x.data.meas = [dict(r) for r in meas]
-            u.runs = [run]
-        else:
-            u.notes.append(f"param map from {op0} {alg0}'s calibration")
-        replaced = put(f, u)
-        print(f"{a.out}: {'replaced' if replaced else 'added'} unit {tag_str(tags)}")
-    stale = [t for t in followers(f, op0, alg0, launch) if t not in targets]
-    if stale:
-        print(f"{a.out}: the earlier {launch} map of {tname(targets[0], alg0)} stays on "
-              f"{', '.join(tname(t, alg0) for t in stale)} (not in --also)", file=sys.stderr)
-    model_file.save(a.out, f, includes)
-
-
-class Context:
-    def __init__(self, a, op, alg, srv, info, coll, device):
-        self.a, self.op, self.alg, self.srv, self.info = a, op, alg, srv, info
-        self.nodes, self.ppn, self.device = info["nodes"], info["min_ppn"], device
-        self.cvar_values = info.get("cvar_values") or {}
-        self.blocks = coll.get("sbuf_p") or coll.get("rbuf_p")
-        self.cv = param_map.default(op, alg, a.rule).cvars(op)
-        self.alg_cvar = "MPIR_CVAR_%s_INTRA_ALGORITHM" % op.upper()
-        self.measurements, self.notes = [], []
-
-    def fits(self, lay, m):
-        if lay[0] > self.nodes or lay[1] > self.ppn or lay[0] * lay[1] < 2:
-            return f"layout {lay[0]}x{lay[1]} not in the allocation {self.nodes}x{self.ppn}"
-        if (m * lay[0] * lay[1] if self.blocks else m) > self.info["max_m"]:
-            return f"m = {size_str(m)} at {lay[0]}x{lay[1]}: beyond the server's buffers (--max-m)"
-        return None
-
-    def run(self, lay, m, thetas):
-        from csel_tuner.server import ServerError
-        why = self.fits(lay, m)
-        if why:
-            if why not in self.notes:
-                self.notes.append(why)
-                print("skip: " + why, file=sys.stderr)
-            return False
-        reqs = [dict(op=self.op, m=m, p=lay[0] * lay[1], ppn=lay[1], batches=self.a.batches, sync="call",
-                     **{"cvar." + self.alg_cvar: self.alg}, **{"cvar." + self.cv[k]: v for k, v in th.items()})
-                for th in thetas]
-        self.srv.measure(**dict(reqs[0], batches=1, target_us=20000, tag="rewarm"))
-        try:
-            reps = self.srv.measure_many(reqs)
-        except ServerError as e:
-            self.srv.close()
-            sys.exit(f"{self.op} {self.alg} at {lay[0]}x{lay[1]} m={m}: {e}")
-        for th, rep in zip(thetas, reps):
-            self.measurements.append({"N": lay[0], "ppn": lay[1], "m": m,
-                                      "t_us": [round(float(t), 4) for t in rep["t_us"]],
-                                      "wall_us": round(float(rep["wall_us"]), 1), "job": 0, "params": dict(th)})
-        best = min(range(len(reps)), key=lambda i: float(np.median(reps[i]["t_us"])))
-        print(f"  {lay[0]}x{lay[1]} m={size_str(m)}: {len(reqs)} points, best "
-              + ", ".join(f"{k}={size_str(v) if isinstance(v, int) else v}" for k, v in thetas[best].items()),
-              file=sys.stderr, flush=True)
-        return True
-
-
-def start_server(a, op, launch):
-    if a.synthetic:
-        from csel_tuner.synthetic import param_server
-        truth = param_map.default(op, a.alg, a.rule, **a.truth)
-        return param_server(op, truth, a.nodes or 2, a.ppn or 4, a.max_m, seed=a.seed, sigma=a.noise), {}
-    from csel_tuner.server import Server
-    env = {"MPIR_CVAR_COLLECTIVE_FALLBACK": "error", "MPISRV_CVAR_SWITCH": "1"}
-    env.update(kv.split("=", 1) for kv in a.env)
-    os.environ["LAUNCH"] = launch
-    os.environ["MEM"] = "device" if is_device(launch) else "host"
-    srv = Server(launcher=shlex.split(a.launcher), env=env, max_m=a.max_m, timeout=a.timeout, warmup=(),
-                 server=a.server, log=a.log, args=["--mem", "device"] if is_device(launch) else [])
-    return srv, env
-
-
-def measure(a, op, alg, launch, fixed):
-    srv, env = start_server(a, op, launch)
-    info = srv.world
-    if info.get("cvar_switch") != 1:
-        srv.close()
-        sys.exit("the server reports no runtime CVAR switch (MPISRV_CVAR_SWITCH): parameters cannot be set "
-                 "per request")
-    coll = (info.get("colls") or {}).get(op)
-    if coll is None:
-        srv.close()
-        sys.exit(f"--op {op}: not a collective of this server")
-    ctx = Context(a, op, alg, srv, info, coll, is_device(launch))
-    print(f"{op} {alg} on {launch} buffers, allocation {ctx.nodes}x{ctx.ppn}", file=sys.stderr)
-    srv.warmup(op)
-    t0 = time.time()
-    if scoped(a):
-        settings = {s: a.mod.calibrate(ctx, op, alg, s, scoped_fixed(fixed, s), a) for s in SCOPES}
-    else:
-        settings = a.mod.calibrate(ctx, op, alg, None, fixed, a)
-    pm, lines = fit_map(a, op, alg, ctx.measurements, fixed)
-    srv.close()
-    end = time.time()
-    job = dict({"start": round(t0, 3), "end": round(end, 3), "tool": VERSION, "op": op, "alg": alg,
-                "rule": a.rule, "nodes": ctx.nodes, "ppn_max": ctx.ppn, "max_m": info["max_m"],
-                "hosts": info.get("hosts"), "library": info.get("library"), "mem": launch, "batches": a.batches,
-                "launch": {"cmd": srv.cmd, "env": env}}, **(settings if not scoped(a) else {"settings": settings}))
-    run_rec = {"mode": "algoparam", "fit": pm.fit, "n_measurements": len(ctx.measurements),
-               "node_h": round((end - t0) * ctx.nodes / 3600, 4), "notes": ctx.notes}
-    meas = ctx.measurements
-    lays = sorted({(r["N"], r["ppn"]) for r in meas})
-    sizes = sorted({r["m"] for r in meas})
-    return pm, lines, meas, job, run_rec, sizes, lays, ctx.nodes, ctx.ppn
-
-
-def pick_unit(a, path, op, alg, units):
-    found = [u for u in units if u.op == op and isinstance(u, param_variant) and any(x.data.meas for x in u.by_name(alg))]
-    kinds = ", ".join(sorted({u.mem for u in found})) or "none"
-    what = f"--refit {path}: {op} {alg}"
-    if a.launch is None:
-        if len(found) == 1:
-            return found[0]
-        if not found:
-            sys.exit(f"{what}: no unit with measurements")
-        sys.exit(f"{what}: {len(found)} units with measurements (launch {kinds}); pick one with --launch")
-    same = [u for u in found if u.mem == a.launch] or \
-        [u for u in found if is_device(u.mem) == is_device(a.launch)]
-    if len(same) != 1:
-        sys.exit(f"{what}: {len(same)} units with measurements for --launch {a.launch} (need one; "
-                 f"launch kinds with measurements: {kinds})")
-    if same[0].mem != a.launch:
-        print(f"{what}: no {a.launch} unit; refitting the {same[0].mem} unit (same buffers), written as "
-              f"launch={same[0].mem}", file=sys.stderr)
-    return same[0]
-
-
-def followers(f, op, alg, launch):
-    out = []
-    for u in f:
-        if not isinstance(u, param_variant) or u.mem != launch:
-            continue
-        for x in u.models.values():
-            fit = map_dict(u, x.name).get("fit") or {}
-            if fit.get("from") == op and fit.get("from_alg", x.name) == alg and (u.op, x.name) != (op, alg):
-                out.append((u.op, x.name))
-    return out
-
-
-def map_dict(u, alg):
-    for x in u.by_name(alg):
-        if getattr(x, "stale_map", None):
-            return x.stale_map
-        if isinstance(x.fit, param_map):
-            return x.fit.to_dict()
-    return {}
-
-
-def refit(a, targets, fixed):
-    op, alg = targets[0]
-    meas, jobs, first = [], [], None
-    for path in a.refit:
-        f = load(path)
-        u = pick_unit(a, path, op, alg, f)
-        if first is None:
-            first = (path, f, u)
-        x = next(x for x in u.by_name(alg) if x.data.meas)
-        base = len(jobs)
-        jobs += u.jobs or [{}]
-        # each file's jobs keep their own numbers: a repeat in another launch is another job
-        meas += [dict(r, job=base + int(r.get("job", 0))) for r in x.data.meas]
-    path, f, u = first
-    if not a.also:
-        more = [t for t in followers(f, op, alg, u.mem) if a.mod.family(*t) == a.mod.family(op, alg)]
-        if more:
-            print(f"--refit: in {path}, the {u.mem} map of {op} also serves "
-                  f"{', '.join(tname(t, alg) for t in more)}; refitted with it (--also names others)", file=sys.stderr)
-            targets = targets + [t for t in more if t not in targets]
-    # the constants the earlier fit had fixed (from the raw entry of a map of another rule version, which
-    # a refit replaces), then --unset and --set over them
-    stored = (map_dict(u, alg).get("fit") or {}).get("set") or {}
-    unknown = sorted(k for k in stored if k.split(".")[-1] not in a.mod.CONSTS)
-    if unknown:
-        print(f"--refit: {', '.join(unknown)} fixed in {path} are no constants of the {a.rule} rule; dropped",
-              file=sys.stderr)
-    kept = {k: v for k, v in stored.items() if k.split(".")[-1] in a.mod.CONSTS and k not in a.unset}
-    merged = dict(kept, **fixed)
-    if stored:
-        print(f"--refit: fixed in {path}: " + ", ".join(f"{k}={show(v)}" for k, v in sorted(stored.items()))
-              + "".join(f"; --unset {k}" for k in sorted(a.unset) if k in stored)
-              + "".join(f"; --set {k}={show(v)}" for k, v in sorted(fixed.items()) if k in stored),
-              file=sys.stderr)
-    pm, lines = fit_map(a, op, alg, meas, merged)
-    run = {"mode": "refit", "fit": pm.fit, "from": list(a.refit), "n_measurements": 0}
-    leaf = {(op, alg): x.algo.entry.keys.get("func_name")}
-    lays = sorted({(r["N"], r["ppn"]) for r in meas})
-    return targets, pm, lines, meas, jobs, run, sorted({r["m"] for r in meas}), lays, \
-        max(n for n, _ in lays), max(q for _, q in lays), leaf, u.mem
-
-
-def tname(t, alg=None):
-    return t[0] if t[1] == alg else "%s %s" % t
-
-
-def score(a, op, alg):
-    # a calibrated map (--score) at the measurements of --refit, its constants as they are
-    meas, mem, base = [], None, 0
-    for path in a.refit:
-        u = pick_unit(a, path, op, alg, load(path))
-        mem = mem or u.mem
-        x = next(x for x in u.by_name(alg) if x.data.meas)
-        meas += [dict(r, job=base + int(r.get("job", 0))) for r in x.data.meas]
-        base = 1 + max(r["job"] for r in meas)
-    try:
-        pm = load_maps(a.score, op, a.launch or mem).get(alg)
-    except (OSError, ValueError) as e:
-        sys.exit(f"--score {a.score}: {e}")
-    if pm is None:
-        sys.exit(f"--score {a.score}: no {a.launch or mem} map of {op} {alg}")
-    print(f"{op} {alg}: map {pm.hash} ({pm.describe()}) at the cells of {', '.join(a.refit)}")
-    for s in SCOPES:
-        ms = [r for r in meas if scope_of(r["N"]) == s]
-        if not ms:
-            continue
-        try:
-            rep, lines = score_rule(a.mod, op, alg, s, ms, pm.consts[s], a.pct)
-        except ValueError as e:
-            sys.exit(f"{op} {alg}, {s}: {e}")
-        for line in lines:
-            print(line)
-    return 0
-
-
-def show(v):
-    return size_str(v) if isinstance(v, int) else str(v)
-
-
-def parse_targets(ap, a, mod):
-    targets = [(a.op, a.alg)]
-    for item in filter(None, (x.strip() for x in a.also.split(","))):
-        op, _, alg = item.partition(":")
-        targets.append((op, alg or a.alg))
-    if scoped(a) and not a.no_twins:
-        # D2: a nonblocking twin takes its blocking twin's map
-        targets += [k for k, v in mod.ALGS.items() if v.get("twin") == (a.op, a.alg) and k not in targets]
-    for op, alg in targets:
-        if (op, alg) not in mod.ALGS:
-            ap.error(f"{op} {alg}: no {a.rule} rule for it ({', '.join('%s %s' % k for k in mod.ALGS)})")
-        if mod.family(op, alg) != mod.family(a.op, a.alg):
-            ap.error(f"--also {op} {alg}: not of {a.op} {a.alg}'s family: calibrate its family's own algorithm")
-    return targets
-
-
-def check_catalog(a, mod, targets):
-    leaf = {}
-    for op, alg in targets:
-        x = {y.name: y for y in catalog.load(a.catalog).algorithms(op)}.get(alg)
-        if x is None:
-            sys.exit(f"--catalog: {op} has no algorithm {alg}")
-        have = [(n, c) for n, c in zip(x.extra_params, x.cvar_params) if "=" not in n]
-        want = [tuple(p) for p in mod.params(op, alg)]
-        if have != want:
-            sys.exit(f"--catalog: {op} {alg} has extra_params {x.extra_params}, cvar_params {x.cvar_params}; "
-                     f"the {a.rule} rule sets {[n for n, _ in want]} through {[c for _, c in want]} "
-                     "(for circ_graph: an MPICH with pmodels/mpich#8186)")
-        leaf[(op, alg)] = x.leaf
-    return leaf
-
-
-def main(argv=None):
-    ap = argparse.ArgumentParser(description="Calibrate a parameterized algorithm's param map (docs/usage.md, section 6.8).")
-    ap.add_argument("--op", required=True)
-    ap.add_argument("--also", default="", metavar="OP[:ALG],...")
-    ap.add_argument("--no-twins", action="store_true")
-    ap.add_argument("--alg", default="circ_graph")
-    ap.add_argument("--rule")
-    ap.add_argument("--catalog")
-    ap.add_argument("--set", action="append", default=[], metavar="[SCOPE.]CONST=VALUE")
-    ap.add_argument("--out")
-    ap.add_argument("--refit", action="append", metavar="FILE")
-    ap.add_argument("--score", metavar="MAPS")
-    ap.add_argument("--unset", action="append", default=[], metavar="CONST")
-    ap.add_argument("--launch", choices=["host", "gpu", "device"])
+def parse_args(argv=None):
+    ap = argparse.ArgumentParser(description="Tune parameterized algorithms into param trees, a collparam/2 file "
+                                             "(docs/usage.md section 6.8, docs/param_trees.md).")
+    ap.add_argument("--algs", required=True, metavar="OP:ALG,...|all")
+    ap.add_argument("--own-twins", default="", metavar="OP:ALG,...")
+    ap.add_argument("--launch", default="host", choices=["host", "gpu", "device"])
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--model", metavar="FILE")
+    ap.add_argument("--refit", action="store_true")
+    ap.add_argument("--catalog", metavar="PATH")
+    ap.add_argument("--plan", action="store_true")
+    ap.add_argument("--req-s", type=float, metavar="SEC")
+    ap.add_argument("--max-node-h", type=float)
+    ap.add_argument("--keep-param-trees", action="store_true")
+    g = ap.add_argument_group("campaign")
+    g.add_argument("--screen-nodes", type=int, default=3)
+    g.add_argument("--screen-ppn", type=int, default=4)
+    g.add_argument("--sizes-per-octave", type=int, default=1)
+    g.add_argument("--keep-tol", type=float, default=0.05)
+    g.add_argument("--cap", type=int, default=12)
+    g.add_argument("--tie", type=float, default=0.05)
+    g.add_argument("--min-leaf", type=int, default=1)
+    g.add_argument("--scale", action="append", default=[], metavar="PARAM:AXIS:B")
+    tree_args(g)
+    g.set_defaults(max_regret=1.1)     # a parameter leaf costs nothing at run time: keep the worst cell close
+    g = ap.add_argument_group("interruptions")
+    g.add_argument("--log")
+    g.add_argument("--resume", action="store_true")
+    g.add_argument("--deadline", type=float)
     g = ap.add_argument_group("live")
     g.add_argument("--launcher")
     g.add_argument("--site")
@@ -372,78 +51,53 @@ def main(argv=None):
     g.add_argument("--max-m", type=int, default=1 << 26)
     g.add_argument("--batches", type=int, default=5)
     g.add_argument("--timeout", type=float, default=300)
-    g.add_argument("--log")
-    s = ap.add_argument_group("synthetic")
-    s.add_argument("--synthetic", action="store_true")
-    s.add_argument("--truth", action="append", default=[], metavar="[SCOPE.]CONST=VALUE")
-    s.add_argument("--seed", type=int, default=0)
-    s.add_argument("--noise", type=float, default=0.0)
-    # the rule's own options: the rule is known from --op/--alg/--rule, so those are parsed first (by a
-    # parser without --help, so that --help lists the rule's options too)
-    pre = argparse.ArgumentParser(add_help=False)
-    pre.add_argument("--op")
-    pre.add_argument("--alg", default="circ_graph")
-    pre.add_argument("--rule")
-    first, _ = pre.parse_known_args(argv)
-    name = first.rule or (rule_of(first.op, first.alg) if first.op else first.alg)
-    try:
-        mod = rule(name)
-    except ValueError as e:
-        ap.error(f"--alg {first.alg}: {e}")
-    mod.add_args(ap.add_argument_group(f"the {name} rule"))
+    g = ap.add_argument_group("synthetic")
+    g.add_argument("--synthetic", action="store_true")
+    g.add_argument("--seed", type=int, default=0)
+    g.add_argument("--noise", type=float, default=0.01)
     a = ap.parse_args(argv)
-    a.rule, a.mod = name, mod
+    if not a.out.endswith(".model"):
+        print(f"warning: --out {a.out}: a parameter file is collparam/2 text; name it *.model", file=sys.stderr)
+    for s in a.scale:
+        f = s.split(":")
+        if len(f) != 3 or f[1] not in ("p", "N", "m"):
+            ap.error(f"--scale {s}: PARAM:AXIS:B with AXIS p, N or m")
+        try:
+            float(f[2])
+        except ValueError:
+            ap.error(f"--scale {s}: B is a number")
+    if a.refit and not a.model:
+        ap.error("--refit needs --model (the measurements to refit)")
+    if a.model and os.path.abspath(a.model) == os.path.abspath(a.out) and not a.refit:
+        ap.error("--out must not be the --model file when measuring again (a resumed run needs the file it started "
+                 "from)")
+    if a.resume and not a.log:
+        ap.error("--resume needs --log (the earlier job's journal)")
+    if a.plan:
+        if not (a.nodes and a.ppn and a.req_s):
+            ap.error("--plan needs --nodes, --ppn and --req-s (seconds per request on the system)")
+        return a
+    if a.site:
+        if not (a.nodes and a.ppn):
+            ap.error("--site needs --nodes and --ppn")
+        os.environ["SITE"] = a.site
+        cfg = os.path.join(REPO, "launch", "config.sh")
+        a.launcher = "bash -c 'source %s && launch %d %d \"$0\" \"$@\"'" % (cfg, a.nodes, a.ppn)
+    if a.synthetic:
+        a.nodes, a.ppn = a.nodes or 4, a.ppn or 8
+    elif not a.refit and not a.launcher:
+        ap.error("--site/--nodes/--ppn or --launcher is required unless --synthetic or --refit")
+    os.environ["LAUNCH"] = a.launch
+    os.environ["MEM"] = "device" if is_device(a.launch) else "host"
+    a.mem = os.environ["MEM"]
+    return a
 
-    targets = parse_targets(ap, a, mod)
 
-    def consts_of(items, what):
-        out = {}
-        for kv in items:
-            if "=" not in kv:
-                ap.error(f"{what} takes [SCOPE.]CONST=VALUE")
-            k, v = kv.split("=", 1)
-            sc, _, c = k.rpartition(".")
-            if c not in mod.CONSTS or (sc and (not scoped(a) or sc not in SCOPES)):
-                ap.error(f"{what} {kv}: not a constant of the {name} rule ({', '.join(sorted(mod.CONSTS))})"
-                         + (f", optionally with a scope ({', '.join(SCOPES)}.)" if scoped(a) else ""))
-            out[k] = parse_const(v)
-        return out
-    fixed = consts_of(a.set, "--set")
-    a.truth = consts_of(a.truth, "--truth")
-    for k in a.unset:
-        if not a.refit:
-            ap.error("--unset goes with --refit")
-        if k.split(".")[-1] not in mod.CONSTS:
-            ap.error(f"--unset {k}: not a constant of the {name} rule ({', '.join(sorted(mod.CONSTS))})")
-    if a.score:
-        if not a.refit or not scoped(a):
-            ap.error("--score scores a map of a scoped rule at the measurements of --refit FILE")
-        return score(a, a.op, a.alg)
-    if not a.out:
-        ap.error("--out is required")
-    leaf = check_catalog(a, mod, targets) if a.catalog else {}
-    if a.refit:
-        targets, pm, lines, meas, job, run, sizes, lays, nodes, ppn, leaf0, launch = refit(a, targets, fixed)
-        leaf = dict(leaf0, **{k: v for k, v in leaf.items() if v})
-    else:
-        if a.site:
-            if not (a.nodes and a.ppn):
-                ap.error("--site needs --nodes and --ppn")
-            os.environ["SITE"] = a.site
-            cfg = os.path.join(REPO, "launch", "config.sh")
-            a.launcher = "bash -c 'source %s && launch %d %d \"$0\" \"$@\"'" % (cfg, a.nodes, a.ppn)
-        if not a.launcher and not a.synthetic:
-            ap.error("--site/--nodes/--ppn or --launcher (or --refit, or --synthetic)")
-        launch = a.launch or "host"
-        pm, lines, meas, job, run, sizes, lays, nodes, ppn = measure(a, a.op, a.alg, launch, fixed)
-    for line in lines:
-        print(line)
-    run["map"] = pm.hash
-    write(a, targets, launch, pm, meas, job, run, sizes, lays, nodes, ppn, leaf)
-    consts = {s: {k: show(v) for k, v in pm.consts[s].items()} for s in SCOPES} if pm.scoped else \
-        {k: show(v) for k, v in pm.consts.items()}
-    print(json.dumps({"map": pm.hash, "consts": consts}))
-    return 0
+def main(argv=None):
+    a = parse_args(argv)
+    if a.plan:
+        return plan(a)
+    return run(a)
 
 
 if __name__ == "__main__":

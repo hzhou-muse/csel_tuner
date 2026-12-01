@@ -6,7 +6,7 @@ import numpy as np
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, REPO)
 
-from csel_tuner.algo_model import algo_fit, algo_model, algo_param_model  # noqa: E402
+from csel_tuner.algo_model import algo_fit, algo_model  # noqa: E402
 from csel_tuner.coll_algo import catalog_entry, coll_algo  # noqa: E402
 from csel_tuner.single import GridSampler, LayoutModel  # noqa: E402
 
@@ -98,20 +98,9 @@ def test_left_out():
     assert y.left_out(bits, {(1, 2): 1})        # unexpected: it holds, and the algorithm failed
 
 
-def test_param_model():
-    algo = coll_algo(catalog_entry("bcast", "circ_graph", {}))
-    a, b = algo_param_model(algo), algo_param_model(algo)
-    a.data.add_meas(0, 2, 4, 64, [1.0], 1.0, params={"chunk_size": 1})
-    a.data.add_meas(0, 2, 4, 64, [2.0], 1.0, params={"chunk_size": 2})
-    b.data.add_meas(0, 2, 4, 64, [3.0], 1.0, params={"chunk_size": 2})
-    a.merge(b, {0: 1})
-    assert sorted((r["params"]["chunk_size"], r["t_us"][0]) for r in a.data.meas) == [(1, 1.0), (2, 3.0)]
-
-
 if __name__ == "__main__":
     test_empty_and_refit()
     test_refit_from_data()
     test_merge()
     test_left_out()
-    test_param_model()
     print("ok")

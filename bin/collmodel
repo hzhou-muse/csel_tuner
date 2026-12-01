@@ -39,7 +39,10 @@ def parse_args(argv):
     ap.add_argument("--catalog", metavar="PATH")
     ap.add_argument("--compositional")
     ap.add_argument("--probe-m", type=int, default=1024)
-    ap.add_argument("--param-map", metavar="MODEL")
+    ap.add_argument("--param-map", metavar="FILE")
+    ap.add_argument("--require-maps", action="store_true")
+    ap.add_argument("--import-params", action="store_true")
+    ap.add_argument("--keep-param-trees", action="store_true")
     ap.add_argument("--inner-selection", metavar="JSON")
     ap.add_argument("--budget-h", type=float)
     ap.add_argument("--budget-node-h", type=float)
@@ -71,7 +74,7 @@ def parse_args(argv):
     g = ap.add_argument_group("synthetic")
     g.add_argument("--synthetic", action="store_true")
     g.add_argument("--synthetic-cost", action="append", default=[], metavar="ALG=MODEL")
-    ap.set_defaults(cvar_values=None, maps={})     # cvar_values from the server's info record, in live(); maps in run_unit
+    ap.set_defaults(cvar_values=None)     # cvar_values from the server's info record, in live()
     a = ap.parse_args(argv)
     if not a.out and not a.plan:
         ap.error("--out is required (except with --plan)")
@@ -128,6 +131,8 @@ def parse_args(argv):
         ap.error("--site/--nodes/--ppn or --launcher is required unless --synthetic")
     if a.resume and not a.log:
         ap.error("--resume needs --log (the earlier job's journal)")
+    if a.import_params and not a.param_map:
+        ap.error("--import-params needs --param-map (the param campaign's file)")
     return a
 
 

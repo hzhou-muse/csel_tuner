@@ -22,7 +22,7 @@ class Node:
         return sum(l.cost for l in self.leaves())
 
 
-def best_split(node, X, R, names):
+def best_split(node, X, R, names, min_leaf=1):
     idx = node.idx
     Ri = R[idx]
     tot, tot2 = Ri.sum(axis=0), (Ri ** 2).sum(axis=0)
@@ -34,6 +34,7 @@ def best_split(node, X, R, names):
         o = np.argsort(x, kind="stable")
         xs = x[o]
         last = np.nonzero(xs[1:] != xs[:-1])[0]         # last position of each value but the largest
+        last = last[(last + 1 >= min_leaf) & (n - last - 1 >= min_leaf)]
         if not len(last):
             continue
         c1 = np.cumsum(Ri[o], axis=0)[last]
@@ -48,7 +49,7 @@ def best_split(node, X, R, names):
     return best
 
 
-def fit_tree(X, L, names, min_gain=1e-6, max_leaves=1024, max_depth=None):
+def fit_tree(X, L, names, min_gain=1e-6, max_leaves=1024, max_depth=None, min_leaf=1):
     R = L - L.min(axis=1, keepdims=True)
     n = len(R)
     root = Node(np.arange(n), R)
@@ -58,7 +59,7 @@ def fit_tree(X, L, names, min_gain=1e-6, max_leaves=1024, max_depth=None):
     def push(node):
         if max_depth is not None and node.lev >= max_depth:
             return
-        s = best_split(node, X, R, names)
+        s = best_split(node, X, R, names, min_leaf)
         if s and s[0] > min_gain * n:
             heapq.heappush(heap, (-s[0], id(node), node, s))
     push(root)
@@ -113,6 +114,63 @@ def prune_to(root, tol=0.005, max_regret=1.5, leaf_cost=None):
     return root, path
 
 
+def tree_args(ap):
+    # the options of growing and pruning a regret tree and its conditions (colltree, algoparam)
+    ap.add_argument("--tol", type=float, default=0.005)
+    ap.add_argument("--node-aware", action="store_true")
+    ap.add_argument("--max-regret", type=float, default=1.5)
+    ap.add_argument("--max-leaves", type=int, default=1024)
+    ap.add_argument("--max-depth", type=int)
+    ap.add_argument("--depth-p90", type=float, default=1.10)
+    ap.add_argument("--depth-slack", type=float, default=0.02)
+    ap.add_argument("--leaf-cost", type=float)
+    ap.add_argument("--msg-grid", type=int, metavar="B")
+    ap.add_argument("--comm-grid", type=int, metavar="B")
+    ap.add_argument("--features", metavar="COND,...")
+    ap.add_argument("--size-condition", default="msg_size", choices=["msg_size", "avg_msg_size"])
+
+
+def parse_features(text, node_aware=False):
+    feats = ["N", "ppn", "p", "m", "pof2"] if node_aware else ["p", "m", "pof2"]
+    if text:
+        key = {v: k for k, v in CSEL_NAME.items()}
+        bad = [f for f in text.split(",") if f not in key]
+        if bad:
+            raise ValueError(f"unknown {', '.join(bad)} (comm_size, msg_size, pof2, num_nodes, ppn)")
+        feats = [key[f] for f in text.split(",")]
+    return feats
+
+
+def on_grid(v, base):
+    powers = np.array([float(base ** k) for k in range(64) if base ** k < 2 ** 62])
+    return powers[np.searchsorted(powers, np.maximum(v, 1))]
+
+
+def fit(X, L, feats, a):
+    X = dict(X)
+    if a.msg_grid:
+        X["m"] = on_grid(X["m"], a.msg_grid)
+    if a.comm_grid:
+        X["p"] = on_grid(X["p"], a.comm_grid)
+    if a.max_depth is None:
+        t, path = prune_to(fit_tree(X, L, feats, max_leaves=a.max_leaves, min_leaf=getattr(a, "min_leaf", 1)),
+                           a.tol, a.max_regret, a.leaf_cost)
+        t.depths = None
+        return t, path
+    fits = {d: prune_to(fit_tree(X, L, feats, max_leaves=a.max_leaves, max_depth=d, min_leaf=getattr(a, "min_leaf", 1)),
+                        a.tol, a.max_regret, a.leaf_cost) for d in range(1, a.max_depth + 1)}
+    table = [(d, *regret_stats(t), len(t.leaves())) for d, (t, _) in fits.items()]
+    deepest = table[-1][2]
+    if a.leaf_cost is not None:         # the depth that is worth its leaves at the same price
+        pick = min(table, key=lambda r: np.log2(r[1]) + a.leaf_cost * r[4])[0]
+    else:
+        pick = next((d for d, gm, p90, mx, nl in table if p90 <= a.depth_p90 and p90 <= deepest + a.depth_slack),
+                    a.max_depth)
+    t, path = fits[pick]
+    t.depths = (pick, table)
+    return t, path
+
+
 def cond_depth(node):
     if node.split is None:
         return 0
@@ -133,7 +191,7 @@ def select(root, x):
     return node.alg
 
 
-def json_tree(root, alg_names, leaf, names=CSEL_NAME, at_node=None):
+def json_tree(root, alg_names, leaf, names=CSEL_NAME):
     def obj(node):
         out = {}
         cur = node
@@ -155,25 +213,13 @@ def json_tree(root, alg_names, leaf, names=CSEL_NAME, at_node=None):
                     del out[last]
             out[cond] = val
             cur = right
-        val = at_node(alg_names[cur.alg], cur) if at_node else None
-        if val is None:
-            lf = leaf(alg_names[cur.alg])
-            val = lf if isinstance(lf, str) else {lf[0]: lf[1]}
+        lf = leaf(alg_names[cur.alg])
+        val = lf if isinstance(lf, str) else {lf[0]: lf[1]}
         if not out:
             return val
         out["any"] = val
         return out
     return obj(root)
-
-
-def label_tree(X, labels, names):
-    kinds = sorted(set(labels))
-    if len(kinds) < 2:
-        return None
-    k = {v: i for i, v in enumerate(kinds)}
-    L = np.ones((len(labels), len(kinds)))
-    L[np.arange(len(labels)), [k[v] for v in labels]] = 0.0
-    return fit_tree(X, L, names, min_gain=0.0)
 
 
 def set_masks(trees, coll):
