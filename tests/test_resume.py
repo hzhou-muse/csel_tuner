@@ -39,6 +39,9 @@ def test_resume_check():
     # a journal of a run with param maps (removed), and one that had none
     assert "no longer supported" in check([job(["all"], param_maps={"circ_graph": "0123"})], job(["all"]))[0]
     assert check([job(["all"], param_maps={})], job(["all"])) == (None, set())
+    # another param tree for an algorithm
+    assert "differs in param_trees" in check([job(["all"], param_trees={"tsp_tree": "a"})],
+                                             job(["all"], param_trees={"tsp_tree": "b"}))[0]
 
 
 def test_journal_salvage():
