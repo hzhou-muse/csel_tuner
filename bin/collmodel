@@ -39,6 +39,9 @@ def parse_args(argv):
     ap.add_argument("--catalog", metavar="PATH")
     ap.add_argument("--compositional")
     ap.add_argument("--probe-m", type=int, default=1024)
+    ap.add_argument("--param-map", metavar="FILE")
+    ap.add_argument("--require-maps", action="store_true")
+    ap.add_argument("--import-params", action="store_true")
     ap.add_argument("--inner-selection", metavar="JSON")
     ap.add_argument("--budget-h", type=float)
     ap.add_argument("--budget-node-h", type=float)
@@ -127,6 +130,8 @@ def parse_args(argv):
         ap.error("--site/--nodes/--ppn or --launcher is required unless --synthetic")
     if a.resume and not a.log:
         ap.error("--resume needs --log (the earlier job's journal)")
+    if a.import_params and not a.param_map:
+        ap.error("--import-params needs --param-map (the param campaign's file)")
     return a
 
 

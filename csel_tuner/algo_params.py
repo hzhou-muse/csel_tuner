@@ -2,6 +2,8 @@ import hashlib
 import json
 import math
 
+from .param_candidates import TWINS, cvar_name, cvars_of
+
 # An algorithm's parameters as a function of the point: theta(p, m, N, ppn), a regret decision tree
 # over CSEL conditions fitted by algoparam (design.md section 12), with the trained domain and an
 # optional scaling rule per numeric parameter past the domain. Inside the tree's reach a point takes
@@ -124,4 +126,53 @@ def scale_steps(s, upto):
     while x < upto:
         out.append(x)
         x *= 2
+    return out
+
+
+# ---- the fits for a run ------------------------------------------------------------
+
+
+def point(p, m, N, ppn):
+    return {"p": p, "m": m, "N": N, "ppn": ppn, "pof2": float(p & (p - 1) == 0)}
+
+
+class mapped:
+    # an algorithm measured or written at a param tree: the fit, the parameters it takes from it (a
+    # twin takes its own), their CVARs in its collective
+    def __init__(self, op, alg, fit, source=None):
+        self.op, self.alg, self.fit = op, alg, fit
+        self.source = source or (op, alg)
+        cv = cvars_of(op, alg) or {}
+        self.cvars = {name: cvar_name(op, c) for name, c in cv.items() if name in fit.params}
+        if not self.cvars:
+            raise ValueError("%s %s: none of the fit's parameters (%s) is its own" % (op, alg, ", ".join(fit.params)))
+
+    def theta(self, x):
+        return self.fit.theta(x, self.cvars)
+
+    def req_cvars(self, x):
+        return {"cvar." + self.cvars[k]: v for k, v in self.theta(x).items()}
+
+
+def fits_in(units, op, launch, tags=None):
+    # {alg: mapped} for one unit: its collective's own fits at this launch kind, then each twin's
+    # from its blocking twin's unit; a unit whose other tags match beats one that only shares coll
+    # and launch (tags: the measured unit's)
+    def unit_of(coll):
+        same = [u for u in units if u.coll == coll and u.launch == launch]
+        exact = [u for u in same if all(u.tags.get(k) == v for k, v in (tags or {}).items()
+                                        if k not in ("coll", "datatype"))]
+        return (exact or same or [None])[0]
+    out = {}
+    own = unit_of(op)
+    for x in (own.models.values() if own is not None else ()):
+        if x.fit is not None:
+            out[x.name] = mapped(op, x.name, x.fit)
+    for (top, talg), ((sop, salg), _) in TWINS.items():
+        if top != op or talg in out:
+            continue
+        src = unit_of(sop)
+        x = next((y for y in (src.models.values() if src is not None else ()) if y.name == salg), None)
+        if x is not None and x.fit is not None:
+            out[talg] = mapped(op, talg, x.fit, (sop, salg))
     return out

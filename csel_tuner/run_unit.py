@@ -9,6 +9,9 @@ from collections import deque
 import numpy as np
 
 from . import model_file
+from .algo_params import fits_in, mapped, point
+from .coll_algo import theta_str
+from .param_candidates import TABLE, TWINS, canon
 from .coll_algo import GENERAL, catalog, catalog_entry, coll_algo, file_hash
 from .coll_algo import tree_text as inner_text_of
 from .kinds import classify, is_device, is_rooted
@@ -42,11 +45,11 @@ OLD_OPS = {"bcast": 1, "allreduce": 4, "reduce": 4, "ireduce": 4, "iallreduce": 
 
 SAME_ON_RESUME = ["mode", "op", "algs", "seed", "batches", "sync", "prune", "nodes", "ppn_max", "max_m", "counts", "inplace",
                   "compositional", "probe_m", "base", "inner", "layouts", "anchors", "mem", "exclude_algs",
-                  "growth", "grid_nodes", "max_stage"]
+                  "growth", "grid_nodes", "max_stage", "param_trees"]
 
 
 RESUME_DEFAULTS = {"mem": "host", "exclude_algs": "", "counts": "uniform", "inplace": False, "grid_nodes": None,
-                   "max_stage": None}       # for journals written before the setting existed
+                   "max_stage": None, "param_trees": {}}       # for journals written before the setting existed
 
 
 class Terminated(Exception):
@@ -83,11 +86,14 @@ class coll_unit:
             if self.base is None:
                 sys.exit(f"--model {a.model}: no unit {tag_str(self.tags)} (its units: "
                          + "; ".join(tag_str(u.tags) for u in mf) + ")")
+        a.ptrees, imports = param_trees(a, self.base, self.tags)
         a.inner_text = open(a.inner_selection).read() if a.inner_selection else None
         self.inner_hash = file_hash(inner_text_of(a.inner_text)) if a.inner_text else None
         self.journal = journal = Journal(a.log, a.resume)
         t = synthetic(a) if a.synthetic else live(a, self.shared)
         send, self.make_req, probe, self.layouts, sizes, self.nodes, ppn_max, max_m, meta, self.srv = t
+        if imports:
+            send = importing(send, a, imports, meta)
         # the unit's budget in node-hours (--budget-h is wall hours; none: until the builder stops)
         a.budget = a.budget_node_h if a.budget_node_h is not None else \
             a.budget_h * self.nodes if a.budget_h is not None else math.inf
@@ -141,7 +147,8 @@ class coll_unit:
                 "base": model_file.sha256_of(a.model)[:16] if a.model else None, "inner": self.inner_hash,
                 "layouts": a.layouts, "anchors": a.anchors if a.model else None, "mem": a.launch,
                 "counts": a.counts, "inplace": a.inplace, "tags": self.tags, "growth": growth_spec(a),
-                "grid_nodes": a.grid_nodes, "max_stage": a.max_stage}
+                "grid_nodes": a.grid_nodes, "max_stage": a.max_stage,
+                "param_trees": {alg: x.fit.hash for alg, x in sorted(a.ptrees.items())}}
 
     def on_reply(self, req, rep, j):
         jid = self.this_job if j is None else self.a._jobs_before + j
@@ -280,7 +287,8 @@ class coll_unit:
                      "--resume")
         print(f"{a.out}: {len(m.measured_layouts())} layouts, {rec.n_measurements} measurements in this run "
               f"({journal.n_cached} from the journal), {self.cost():.3f} node-h, stop: {rec.stop}"
-              + ("" if rec.complete else " (incomplete)"))
+              + ("" if rec.complete else " (incomplete)")
+              + (f"; {a.imported} replies imported from --param-map" if getattr(a, "imported", 0) else ""))
         if rec.complete:
             journal.write({"done": True})
             journal.flush()
@@ -501,7 +509,8 @@ def live(a, shared=None):
             m = 0
         if alg in min_count:
             m = max(m, elem * (1 << ((n * ppn).bit_length() - 1)))
-        return dict(op=a.op, m=m, p=n * ppn, ppn=ppn, batches=a.batches, sync=a.sync, **counts, **sel(alg))
+        theta = a.ptrees[alg].req_cvars(point(n * ppn, m, n, ppn)) if alg in a.ptrees else {}
+        return dict(op=a.op, m=m, p=n * ppn, ppn=ppn, batches=a.batches, sync=a.sync, **counts, **sel(alg), **theta)
 
     def retrying(call):
         for attempt in range(3):
@@ -570,7 +579,8 @@ def synthetic(a):
         counts["inplace"] = 1
 
     def make_req(n, ppn, alg, m):
-        return dict(op=a.op, alg=alg, m=m, p=n * ppn, ppn=ppn, batches=a.batches, **counts)
+        theta = a.ptrees[alg].req_cvars(point(n * ppn, m, n, ppn)) if alg in a.ptrees else {}
+        return dict(op=a.op, alg=alg, m=m, p=n * ppn, ppn=ppn, batches=a.batches, **counts, **theta)
     meta = {"synthetic": {"seed": a.seed, "costs": costs}}
     return srv.send, make_req, srv.probe, layouts, sizes, nodes, ppn_max, max(sizes), meta, None
 
@@ -658,12 +668,16 @@ def catalog_algs(a):
 
 def run_algo(a, model, name, entry=None):
     entry = entry or catalog_entry(a.op, name, {})
+    pt = a.ptrees.get(name) if getattr(a, "ptrees", None) else None
     theta, missing = entry.params(a.cvar_values) if a.cvar_values is not None else (None, [])
     if missing:
         print(f"{name}: the server reports no {', '.join(missing)}; its leaf parameters are not recorded",
               file=sys.stderr)
         theta = None
-    old = next((x.algo.theta for x in model.by_name(name) if isinstance(x.algo.theta, dict)), None)
+    if theta is not None and pt is not None:      # the tree sets these per request
+        theta = {k: v for k, v in theta.items() if k not in pt.cvars}
+    old = next((x.algo.theta for x in model.by_name(name) if isinstance(x.algo.theta, dict)
+                and (x.algo.pmap is None) == (pt is None)), None)
     if old is not None:
         if theta is not None and theta != old:
             print(f"{name}: measured with parameters {old}, the server now has {theta}; keeping the model's",
@@ -671,7 +685,7 @@ def run_algo(a, model, name, entry=None):
         theta = old
     text = getattr(a, "inner_text", None)
     inner = coll_algo.auto(a.op, text) if entry.inner and text else None
-    return coll_algo(entry, theta, inner)
+    return coll_algo(entry, theta, inner, pmap=pt.fit if pt is not None else None)
 
 
 def bind_algos(a, model):
@@ -689,6 +703,81 @@ def bind_algos(a, model):
         return x
     a.algo_of, a.model_of = algo_of, model_of
     return model_of
+
+
+def param_trees(a, base, tags):
+    # the algorithms measured at a param tree: the --model's (kept), then --param-map's; and, with
+    # --import-params, the param campaign's measurements of each (Q1, Q20)
+    have = {}
+    for x in (base.models.values() if base is not None else ()):
+        if x.algo.pmap is not None:
+            have[x.name] = mapped(a.op, x.name, x.algo.pmap)
+    given, units = {}, []
+    if a.param_map:
+        try:
+            units = model_file.load(a.param_map)
+            given = fits_in(units, a.op, a.launch, tags)
+        except (OSError, ValueError) as e:
+            sys.exit(f"--param-map {a.param_map}: {e}")
+    for alg, x in given.items():
+        if alg in have and have[alg].fit.hash != x.fit.hash:
+            sys.exit(f"--param-map: {a.op} {alg}: the model measured it at {have[alg].fit.key()}, the file has "
+                     f"{x.fit.key()}; a new param tree needs a new model")
+        if alg not in have and base is not None and any(y.data.meas for y in base.by_name(alg)):
+            sys.exit(f"--param-map: {a.op} {alg}: the model measured it at its CVAR defaults; a param tree needs a "
+                     "new model")
+    out = dict(have, **given)
+    for alg, x in sorted(out.items()):
+        src = "" if x.source == (a.op, alg) else f" (its twin {' '.join(x.source)}'s)"
+        print(f"{a.op} {alg}: measured at {x.fit.describe()}{src}", file=sys.stderr)
+    if a.param_map or a.require_maps:
+        algs = [x.name for x in catalog_algs(a)[0] or []] if a.algs == ["all"] else a.algs
+        none = [x for x in algs if ((a.op, x) in TABLE or (a.op, x) in TWINS) and x not in out]
+        for x in none:
+            print(f"{a.op} {x}: no param tree; measured at its CVAR defaults", file=sys.stderr)
+        if none and a.require_maps:
+            sys.exit(f"--require-maps: {a.op} {', '.join(none)} without a param tree")
+    imports = {}
+    if a.import_params:
+        own = [u for u in units if u.coll == a.op and u.launch == a.launch]
+        for alg, x in given.items():
+            y = next((u.models[alg] for u in own if alg in u.models), None)
+            if y is None or x.source != (a.op, alg):
+                continue
+            libs = {j.get("library") for u in own for j in u.jobs if j.get("library")}
+            imports[alg] = ({(r["N"], r["ppn"], r["m"], theta_str(r["theta"])): r for r in y.data.meas}, libs)
+    return out, imports
+
+
+def importing(send, a, imports, meta):
+    # replies of a mapped algorithm from its param campaign's measurements at the tree's theta (no
+    # node time); the campaign must have run this MPICH; a point it lacks is measured
+    lib = meta.get("library")
+    for alg, (_, libs) in imports.items():
+        if lib and libs and lib not in libs:
+            sys.exit(f"--import-params: {a.op} {alg}: the param campaign ran {' | '.join(sorted(libs))}, this server "
+                     f"runs {lib}")
+    a.imported = 0
+
+    def f(reqs, occurrences, timeout_ok=False):
+        out, todo = [None] * len(reqs), []
+        for i, r in enumerate(reqs):
+            alg = req_alg(r, a.op)
+            if alg in imports and not r.get("probe"):
+                x = a.ptrees[alg]
+                n, q, m = r["p"] // r["ppn"], r["ppn"], r["m"]
+                th = dict(canon(a.op, alg, x.theta(point(r["p"], m, n, q)), r["p"], m))
+                rec = imports[alg][0].get((n, q, m, theta_str(th)))
+                if rec is not None:
+                    out[i] = {"status": "ok", "t_us": rec["t_us"], "wall_us": 0.0}
+                    a.imported += 1
+                    continue
+            todo.append(i)
+        if todo:
+            for i, rep in zip(todo, send([reqs[i] for i in todo], [occurrences[i] for i in todo], timeout_ok)):
+                out[i] = rep
+        return out
+    return f
 
 
 def missing_inner(x, text):
