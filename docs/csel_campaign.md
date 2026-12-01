@@ -18,6 +18,8 @@ Everything a campaign produces lives under one directory, `$TUNING` (e.g.
 $TUNING/
   README.md                    this layout, and anything particular to the system
   runs/<YYYYMMDD>-<tag>/       one measurement run: commands, journals, model files, job outputs
+  params/<YYYYMMDD>/           one release of param trees: the collparam/2 file(s), MANIFEST, the reports
+  params/current -> <YYYYMMDD>
   models/index.tsv             per collective group and launch kind: the model file that is current
   trees/tNNN/                  one colltree output, with the exact command and its inputs
   trees/LOG.tsv                one line per tree
@@ -45,6 +47,13 @@ Each directory has one kind of artifact and one rule:
     jobs/                      job scripts and their stdout and stderr
   ```
 
+- **`params/` holds param tree releases** (collparam/2 files from
+  `bin/algoparam`, docs/param_trees.md), each with a `MANIFEST` (the
+  csel_tuner and MPICH commits, the allocation, the launches and their
+  journals, the trees' domains) and algoparam's reports. A refit or a new
+  campaign is a new date, never an edit: a model measured at a tree names
+  it by hash, and `models/index.tsv` names the param release each model
+  was measured with.
 - **`models/index.tsv` is where data is chosen.** One row per collective
   group and launch kind: the model file that is current, its sha256, the run
   it came from, the csel_tuner and MPICH commits, and caveats. Deciding that
@@ -86,7 +95,8 @@ csel_tuner repository: the repository documents the method only.
 | check the algorithms | `bin/check_catalog_algorithms` (§5) | catalog, site file | `ok` / `error` / `crash` / `hang` per algorithm and layout; `exclude` and `unavailable` lists | the run's notes; `exclude` goes to `--exclude-algs` |
 | check the switch | `bin/generate_plan_sets --set switch`, `run_plan_set`, `score_plan_results switch` (§9) | site file | `SWITCH CHECK PASSED` | the run's notes |
 | plan | `bin/collmodel --plan` (§6.7) | the catalog (`coll_algorithms.txt`) | the units, their algorithms by stage, the trees each stage needs (stdout) | `runs/.../run.sh` as a comment |
-| measure | `bin/collmodel` (§6.1, §6.7) | catalog, inner selection, earlier model | collmodel/7 model file, journal | `runs/<date>-<tag>/` |
+| tune parameters | `bin/algoparam` (§6.8) | catalog, allocation | collparam/2 file (param trees), journal | `params/<date>/` |
+| measure | `bin/collmodel` (§6.1, §6.7) | catalog, param trees, inner selection, earlier model | collmodel/7 model file, journal | `runs/<date>-<tag>/` |
 | inner selection | `bin/colltree` | the model so far | tuning JSON for the next stage's launches | `runs/<date>-<tag>/innerK.json` |
 | combine | `bin/collmodel --merge` (§6.7) | model files of split jobs or a chain of includes | one self-contained model file | `runs/<date>-<tag>/` |
 | tree | `bin/colltree` (§7) | the current models (`models/index.tsv`) | `selection.json`, report (regret, algorithms, stale and variant lines) | `trees/tNNN/` |
@@ -94,9 +104,12 @@ csel_tuner repository: the repository documents the method only.
 | release | copy, write `MANIFEST` | a tree, its validation | `releases/<date>/` | `releases/` |
 | use | MPICH | `selection.json` | — | `MPIR_CVAR_COLL_SELECTION_JSON_FILE`, or spliced into MPICH's `coll_selection.json` (`colltree --into`) |
 
-Two of these artifacts feed back into measuring, and the model records
+Three of these artifacts feed back into measuring, and the model records
 each by hash so a later step can tell what it was measured under:
 
+- a **param tree** (`--param-map`): the algorithm is measured at the tree's
+  parameters and the tree is part of its identity (`@algo recexch
+  map=tree@<hash>`); a new tree is a new algorithm;
 - an **inner selection** (`--inner-selection`): a compositional algorithm
   (`smp`, `nb`, `buffer_swap`) is measured with that tuning file loaded for
   its inner calls, and the file is part of its identity (`@algo smp
@@ -155,13 +168,30 @@ The largest stage listed is the number of measuring steps. Decide how to
 split stage 1 into batch jobs (by collective or launch kind; any split
 merges later) and copy the plan into the run's `run.sh` as a comment.
 
-### 3.3 Parameterized algorithms
+### 3.3 Tune parameterized algorithms
 
-A parameterized algorithm (circ_graph's `chunk_size` and `q_len`, the
-trees' type and radix, the radix algorithms' k, ...) is measured at the
-leaf parameters the server runs with, its CVAR defaults unless `--env` sets
-them, and the tuning file runs it at those. Tuned parameters per layout and
-size are being redesigned (design.md §12); nothing to do in this step.
+circ_graph's `chunk_size` and `q_len` and the radix algorithms' k depend on
+the message size and the layout; `algoparam` tunes them into a param tree
+per algorithm, per launch kind, on the allocation the selection run uses
+(usage.md §6.8; the campaign and its reports: param_trees.md). Plan the
+launches, measure, then repeat on the survivors in a second launch:
+
+```sh
+P=$T/params/20261201; mkdir -p $P
+bin/algoparam --plan --algs all --nodes 8 --ppn 64 --req-s 0.05 --max-node-h 4 --out x.model
+bin/algoparam --algs all --catalog $CAT --site mysite --nodes 8 --ppn 64 \
+    --out $P/host1.model --log $P/host1.journal > $P/host1.report
+bin/algoparam --algs all --catalog $CAT --site mysite --nodes 8 --ppn 64 --model $P/host1.model \
+    --out $P/host.model --log $P/host2.journal > $P/host2.report
+bin/algoparam --algs all --launch gpu --catalog $CAT --site mysite --nodes 8 --ppn 4 \
+    --out $P/gpu1.model --log $P/gpu1.journal > $P/gpu1.report
+# ... and its second launch into $P/gpu.model; then MANIFEST, and params/current -> 20261201
+```
+
+Read each report (param_trees.md §3–4): the worst regret of the kept set
+after the screen, and the tree's regret against the default. The nonblocking
+twins take their blocking twin's tree. Skipping this step leaves every
+algorithm at its CVAR defaults.
 
 ### 3.4 Stage 1: every plain algorithm
 
@@ -172,9 +202,10 @@ stage 1 of every unit, one launch kind per batch job:
 
 ```sh
 R=$T/runs/20261201-e2e; mkdir -p $R/jobs
-bin/collmodel --colls $COLLS --launch host --algs all --max-stage 1 --catalog $CAT \
+PM=$T/params/current
+bin/collmodel --colls $COLLS --launch host --algs all --max-stage 1 --catalog $CAT --param-map $PM/host.model \
     --site mysite --nodes 8 --ppn 64 --log $R/host-s1.journal --out $R/host-s1.model
-bin/collmodel --colls $COLLS --launch gpu --algs all --max-stage 1 --catalog $CAT \
+bin/collmodel --colls $COLLS --launch gpu --algs all --max-stage 1 --catalog $CAT --param-map $PM/gpu.model \
     --site mysite --nodes 8 --ppn 4 --log $R/gpu-s1.journal --out $R/gpu-s1.model
 ```
 
@@ -183,6 +214,11 @@ bin/collmodel --colls $COLLS --launch gpu --algs all --max-stage 1 --catalog $CA
   `--deadline` (the walltime minus a few minutes) and `--resume` when the
   journal exists, and submit the job again until every unit is done
   (usage.md §6.5); each resubmission is a line in `ledger.tsv`.
+- `--param-map` takes each mapped algorithm's tree for the unit's
+  collective and launch kind (a twin: its twin's) and lists the tuned
+  algorithms left at their defaults. `--import-params` reuses the param
+  campaign's measurements of the mapped algorithms instead of measuring
+  them again (same MPICH, same allocation).
 - A launch kind split further (by collective, say) writes separate files
   and journals; combine them with `bin/collmodel --merge A.model --merge
   B.model --out $R/host-s1.model`.
@@ -210,6 +246,8 @@ bin/colltree $R/host-s2.model $R/gpu-s2.model --out $R/inner2.json
 bin/collmodel --merge $R/host-s4.model --merge $R/gpu-s5.model --out $R/e2e.model   # self-contained
 ```
 
+- No `--param-map` after stage 1: a model measured at a tree measures at
+  it in every later run (`--model`).
 - `host-s2.model` includes `host-s1.model` and holds only the units that
   grew. A stage with nothing to add for a unit leaves it as it was.
 - collmodel refuses an algorithm whose inner trees the file lacks, and
@@ -310,6 +348,7 @@ $MPICH_SRC/src/mpi/coll/coll_selection.json`, usage.md §7).
 | A new MPICH algorithm, or a new restriction | a new run that adds it: `collmodel --model <current model> --algs <new> --colls ...`; re-add compositional algorithms that colltree reports stale; update the index, tree, validate, release |
 | Validation shows a weak layout region | a new run with `--model` and `--layouts` for that region |
 | Some collectives need remeasuring (a fix in MPICH, a bad job) | a new run of those collectives with `--model`: its file includes the old one, its blocks replace the old measurements where they measured (usage.md §6.2, "Rerun a subset"); retire the old index rows for those groups |
+| A new param release (a refit, a new campaign) | a new `params/<date>/`; the mapped algorithms under the new trees are new algorithms, so measure the units that use them again in a new run and name the release in `models/index.tsv` |
 | A new MPICH build of the same code on the same system | build `mpisrv` against it and validate the current release on it; measure again only if validation loses |
 | A larger allocation, or another system | a new campaign: a model is of one allocation shape and one system (the tree extrapolates beyond the largest communicator only crudely, `colltree --guard-above`) |
 | Anchor drift warnings when adding to a model | the nodes or the system changed between jobs; compare with a validation, and if layouts moved, measure from scratch rather than mix |

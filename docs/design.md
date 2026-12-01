@@ -34,6 +34,7 @@ outside both:
 
 ```
 coll_algorithms.txt --> collmodel --plan --> units, their algorithms by stage, the trees each needs
+                    --> algoparam -------> param trees (collparam/2)                         (§12)
 stage 1:   collmodel ------------------------------> model  --> colltree --> inner selection
 stage k:   collmodel --model --inner-selection ---> model (includes the earlier one)       (§10, §11)
            colltree (all units) --> tuning JSON --> validation (plan sets) --> release
@@ -71,8 +72,8 @@ bin/colltree (the tree)  -->  tuning JSON  -->  MPIR_CVAR_COLL_SELECTION_JSON_FI
   to rank 0; checked with Hydra and with PALS).
 - Batch mode (`--plan FILE --out FILE`) runs a fixed list of requests with
   no driver, for plan sets (`bin/run_plan_set`, usage.md §9).
-- **Model files** (collmodel/7 text, `*.model`; a file may include
-  others): model_file.md and §13.
+- **Model files** (collmodel/7 text, `*.model`, and collparam/2 for the
+  param trees; a file may include others): model_file.md and §13.
   Older formats convert with `tools/convert_v6.py` (collmodel/6) and
   `tools/convert_legacy.py` (the JSON collmodel/3 to /5).
 - **Tuning JSON:** CSEL subtrees, one per restriction set
@@ -88,7 +89,8 @@ are campaign scripts.
 | Program | What it does | Built on |
 |---|---|---|
 | `collmodel` | measures units into a model file; `--plan`, `--merge` | `campaign.coll_campaign` (a thin CLI) |
-| `colltree` | models to one tuning file | `Sets` (a set's candidates, scoring, its tree), the dispatch and `-gpu` sets (`gpu_coll_sets`, `swap_tree`), `stale`, `guarded` (growth guard), `tree.py` |
+| `colltree` | models to one tuning file | `Sets` (a set's candidates, scoring, its tree), the dispatch and `-gpu` sets (`gpu_coll_sets`, `swap_tree`), `stale`, `guarded` (growth guard), `tree.py`; the `params-` subtrees (`params_subtree`) |
+| `algoparam` | tunes algorithm parameters into param trees | `param_campaign` (screen, prune, full grid, the tree), `tree.py` (§12) |
 | `check_server_launch` | the server through the launcher's stdin, startup and overhead | mpisrv interactive mode |
 | `check_catalog_algorithms` | whether each catalog algorithm runs | `Server` |
 | `generate_plan_sets`, `run_plan_set`, `check_plan_results`, `score_plan_results` | plan sets: write, run (mpisrv batch mode), check, score | mpisrv batch mode |
@@ -107,22 +109,27 @@ run layer
                    growth anchors
 model
   variant.py       coll_variant: one collective under one variant (tags, jobs, runs);
-                   select_variant (algo_models, masks per layout, sets)
+                   select_variant (algo_models, masks per layout, sets), param_variant
   algo_model.py    algo_model: a coll_algo with its algo_data (measurements, prechecks) and
-                   algo_fit (curves, penalty; refit)
+                   algo_fit (curves, penalty; refit); param_model (a param tree and its data)
   coll_algo.py     coll_algo, an algorithm's identity; catalog, catalog_entry, inner_call
-  model_file.py    read, merge, write and append collmodel/7
+  algo_params.py   param_tree (theta(p, m, N, ppn), domain, scaling, hash); mapped, fits_in
+  param_candidates.py  the candidate table, the twins, CVAR names
+  model_file.py    read, merge, write and append collmodel/7 and collparam/2
+parameter campaigns
+  param_campaign.py  algoparam: the tuned algorithms, the grid, transports, measurer (journal),
+                   prune, fit_param_tree, run, plan (§12)
 samplers and builders
   single.py        GridSampler (sizes at one layout), LayoutModel (across layouts), Builder (§7)
   multi.py         MultiSampler, OptimumModel, Builder2 (§8)
-  tree.py          fit_tree, prune_to, json_tree, json_choice (§9)
+  tree.py          fit_tree, prune_to, fit (depth choice), tree_args, json_tree, json_choice (§9)
 restrictions
   kinds.py         restriction kinds (input, launch, set), variants, collective properties
   restrict.py      precheck, infer_mask, plan_sets, set names, fixed_point (§10)
   stages.py        Stages: algorithm stages from inner calls (§10)
 support
   server.py        Server: drives mpisrv (batches of requests, warm-up, timeouts, restart) (§6)
-  synthetic.py     synthetic_server (§14)
+  synthetic.py     synthetic_server, param_server (the parameters' ground truth) (§14)
   interp.py        PCHIP and Delaunay interpolation without scipy
   layouts.py       axis_values (the layout axes), size_grid
   growth.py        growth classes from growth anchors (colltree --guard-above)
@@ -926,29 +933,134 @@ its last point by the slope of its last pieces, which can fall below the
 algorithm that actually wins there. A model converted from an
 older format keeps the curves it had until a run writes the unit again.
 
-## 12. Algorithm parameters
+## 12. Algorithm parameters: param trees
 
-Many algorithms have parameters (`extra_params` in the catalog), and their
-best values depend on the layout and the message size. A model records the
-leaf parameters each algorithm ran at (its theta, a point: the server's CVAR
-values, or `theta=` fixed in its key, §13), and colltree writes them into
-the algorithm's leaves.
+Many algorithms have parameters (`extra_params` in the catalog): a pipeline
+chunk, a radix, a queue length. Their best values depend on the layout and
+the message size, and the optimum is discrete and jumps (p mod k, the number
+of blocks, one node or several). Parameter tuning is kept apart from
+selection: per algorithm a **param tree** gives theta(p, m, N, ppn), and the
+selection then treats the algorithm as a plain one, measured and written at
+the tree's theta. Selection never sees a parameter space; tuning never sees
+other algorithms.
 
-Redesign pending: tuned parameters per layout and size (the param maps of
-earlier versions, cost-model rules calibrated by `bin/algoparam`) were
-removed; per-algorithm parameter trees will replace them. A collparam/1
-file, an algorithm measured at a map (`map=` in its key), and a journal of a
-run with maps are refused.
+**Why a tree, not a rule.** A cost-model rule (a fixed expression with a few
+constants fitted on a small calibration) predicts parameters anywhere, but
+its form carries one site's assumptions and a handful of cells cannot tell
+the forms apart; outside its cells it is biased. A tree is what colltree
+already builds for selection: a regret tree over the candidates of one
+algorithm, as if they were the algorithms of a pseudo-collective, splitting
+only on CSEL threshold conditions (comm_size, num_nodes, ppn, msg_size), so
+MPICH evaluates it as it evaluates a selection.
+Inside its trained domain it is as good as the measurements; outside it
+holds its edge (a threshold tree's last branch covers everything beyond),
+and an optional scaling rule may extend a numeric parameter past the edge.
+
+**The fit** (`algo_params.param_tree`, one JSON object): the parameters, the
+features it may split on (comm_size, num_nodes, ppn, msg_size: the
+conditions MPICH allows in a parameter tree), the trained domain (N range, ppn values, p and m ranges, launch
+kind), the tree (a leaf `{"theta": {...}}`, a split `{"cond", "le", "then",
+"else"}`: `then` where the condition's value is at most `le`), the scaling
+rules, and a report (the survivors, the screen, the regret) that is not part
+of its identity. The hash covers the rest; `tree@HASH` names it in an
+algorithm's key (`map=tree@HASH`, §13).
+
+**Candidates** (`param_candidates.py`). A table per (collective, algorithm):
+each parameter's CVAR (the catalog's `cvar_params`), MPICH's default and the
+values to try; an algorithm's candidates are every combination. How a value
+acts at a point is part of the table: a chunk of at least m (or 0) is one
+block, a radix of at least p acts as p, so a cell measures each distinct
+form once. `--catalog` checks the table against the catalog's parameters;
+later the catalog may supply the candidates itself. A nonblocking algorithm
+that runs its blocking twin's schedule takes the twin's tree, restricted to
+its own parameters under its own CVAR names, unless it is measured on its
+own (`--own-twins`).
+
+**The campaign** (`bin/algoparam`, `param_campaign.py`), staged because the
+candidates are many (tens for two parameters) and few of them matter:
+
+1. *Screen* (only above `--cap` candidates): every candidate at a spread of
+   layouts (a few node counts x a few ppn) and every other size.
+2. *Prune*: keep every candidate within `--keep-tol` of a screen cell's best
+   at some cell; above the cap, a greedy set cover on the total log regret,
+   improved by swaps, keeps the cap. The MPICH default always stays (the
+   report's baseline). The report lists the dropped candidates and the worst
+   regret of the kept set at the screen cells.
+3. *Full*: the survivors at every layout of the allocation (collmodel's
+   layout axes) and collmodel's size grid thinned to `--sizes-per-octave`,
+   so the trees cover what the selection run queries and their sizes are a
+   subset of its grid.
+4. *Tree*: the regret of each survivor per cell (its time over the cell's
+   best survivor), with differences within `--tie` set to zero against
+   noise, grown and pruned by `tree.fit` with colltree's options (§9; no
+   pof2 and no avg_msg_size;
+   `--max-regret` defaults lower, since a parameter split costs nothing at
+   run time). A failed theta costs twice the cell's slowest.
+
+All algorithms of a run share one server launch and one journal (`--log`,
+`--resume`, `--deadline`), and a launch measures several collectives (the
+server serves any of its operations per request). A second launch on the
+survivors (`--model FILE`) adds a job; the fit takes each cell's least time
+over the launches, which is robust to a slow node in one of them. `--refit`
+refits from the recorded measurements. When queue limits keep one launch
+from holding everything, `--plan` estimates each algorithm's requests and
+packs the algorithms into launches under a node-hour cap; a launch too
+large for one job continues with `--resume`.
+
+**Scaling past the edge** (a hook, one example shape). A rule
+`{"param", "axis" (p, N or m), "shape": "pow", "b", "edge", "lo", "hi"}`
+gives, past the edge of the domain along the axis, theta(x) = theta(edge)
+(x / edge)^b, rounded to a power of two and clamped. algoparam stores one
+only when asked (`--scale PARAM:AXIS:B`). Which shapes, axes and the
+evidence a rule needs (a back-test that beats holding the edge) are open.
+
+**Measuring at the tree.** collmodel `--param-map FILE` sets, in every
+request of an algorithm with a tree, its parameter CVARs to the tree's
+theta at the request's point, through mpisrv's per-request `cvar.*`
+(§5.5). MPICH applies those CVARs only to an algorithm without a loaded
+parameter tree, so every measuring launch (collmodel, algoparam) loads
+`<out>.selection.json`: the inner selection, if any, plus `{}` (no tree)
+for the built-in `-0` and `-0-gpu` parameter trees of every tuned
+algorithm. An inner selection's own `params-` trees stay, so inner calls
+run as that tuning file would (build it from the same param release);
+`--keep-param-trees` loads the inner selection as it is. The tree is part of the algorithm's identity (its key; the model
+keeps the fit, so it reads alone); the leaf parameters the tree does not
+set stay recorded in theta. A model keeps measuring an algorithm at its
+tree (`--model`); another tree for it is refused (a new tree is a new
+model), as is a tree for an algorithm the model measured at its CVAR
+defaults. A tuned algorithm without a tree is measured at its defaults and
+listed; `--require-maps` refuses that. By default the selection run
+measures the mapped algorithm again; `--import-params` instead takes its
+replies from the campaign's measurements at the tree's theta where the
+campaign has the point (no node time; the campaign must have run the same
+MPICH library, its grid and allocation are the run's).
+
+**Writing the leaves: params- subtrees.** MPICH keeps an algorithm's
+parameter tree apart from the selection and combines the two per
+communicator (its compiled selector). colltree writes a selection leaf of an
+algorithm with a param tree as `{}` (parameters from its tree) and the tree
+as a named subtree `params-<leaf function>-<mask>[-gpu]`, the mask the
+unit's input conditions as in its set names (MPICH takes the first tree
+whose mask the call's conditions hold; without a unit of mask 0, the one
+with the fewest is also written as `-0`, the run-time fallback). A
+`params-` leaf is a parameter object that gives all of the algorithm's
+parameters (the tree's, the recorded others, `--param`); MPICH takes all or
+none. A scaling rule is expanded inside the subtree into splits past the
+edge (the edge times powers of two) up to `--max-size` / `--max-nodes`;
+without them the edge theta is held. The report gives per subtree its
+leaves, the distinct theta and the model's grid points past its domain.
+Tuning files with `params-` subtrees need an MPICH with parameter trees.
 
 ## 13. The structure of a model: variants, algorithms, identities
 
 ```
 model file                 a file of variants; load/save only (model_file.py)
   coll_variant             one collective under one variant: frame, jobs, runs, masks
-    algo_model             the time model of one coll_algo under that variant
-      coll_algo            identity: catalog entry + theta + inner, or auto + tree; restrictions
+    algo_model             the time model of one coll_algo under that variant;
+                           param_model in a parameter file (collparam/2)
+      coll_algo            identity: catalog entry + theta + param tree + inner, or auto + tree
       algo_data            measurements, prechecks
-      algo_fit             curves on its size grid, penalty -> LayoutModel
+      algo_fit             curves on its size grid, penalty -> LayoutModel (param_model: param_tree)
 ```
 
 **A variant is every condition that defines a performance model**: the
@@ -960,15 +1072,17 @@ provenance) is a separate choice that does not change the storage.
 Layout conditions (single node, pof2, hierarchical, ...) are not variants:
 they hold at some layouts of one model and form its restriction sets (§10).
 A `select_variant` holds the selection models (`algo_model`), with the
-masks per layout from the prechecks.
+masks per layout from the prechecks; a `param_variant` the parameter models
+(`param_model`) of a parameter campaign (§12).
 
 **An algorithm's identity is a coll_algo.** A catalog algorithm with
-another theta (its leaf parameters),
+another theta (its leaf parameters, or a param tree theta(p, m, N, ppn)),
 or a compositional one under another inner selection, is another
 algorithm: its measurements and curves are its own. A coll_algo is
-self-contained (the catalog entry is copied, the inner tree's text is part
-of it), so a model file reads without the catalog. Its key is how the file
-names it (`circ_graph theta=chunk_size:65536,q_len:8`, `smp inner=3fa2...`). MPICH's selection itself is
+self-contained (the catalog entry is copied, the param tree and the inner
+tree's text are part of it), so a model file reads without the catalog. Its
+key is how the file names it (`circ_graph theta=chunk_size:65536,q_len:8`,
+`recexch map=tree@9c1e...`, `smp inner=3fa2...`). MPICH's selection itself is
 a coll_algo too, `auto`, with a tree (a tuning file) or the built-in one; a
 compositional algorithm's inner selection is such an auto algorithm.
 
@@ -987,7 +1101,9 @@ compositional algorithm's inner selection is such an auto algorithm.
 **An algorithm's model is everything known about one coll_algo in its
 variant**: its identity, data and fit. An `algo_model` models the
 algorithm's time: its theta is part of the coll_algo, a measurement point is
-(N, ppn, m), the fit is curves. The data and the fit are independent: measurements without a fit (a run cut
+(N, ppn, m), the fit is curves. A `param_model` (a parameter file) models
+its parameters: the coll_algo is the name alone, a measurement point is (N,
+ppn, m, theta), the fit is a param tree. The data and the fit are independent: measurements without a fit (a run cut
 short), a fit without measurements (imported or synthetic curves), or both.
 What it can do follows from what it has: predicting needs a fit, being
 **left out** (its latest precheck failed at a layout whose mask allows it)
@@ -1028,6 +1144,12 @@ collmodel cannot tell it from a server.
 - **Parameters.** Each numeric `cvar.*` of a request draws an optimum θ*
   per algorithm and multiplies the time by
   1 + c (log2(θ+1) − log2(θ*+1))², so a parameter has an optimum to find.
+- **Parameter ground truth** (`param_server`, `algoparam --synthetic`): a
+  tuned algorithm's best theta is a table over boxes of CSEL conditions
+  (message-size bands, one node or several, few or many ranks per node), so
+  a tree can recover it exactly; a theta away from it costs a penalty per
+  parameter on the values as they act at the point. The tests check that
+  algoparam's tree recovers it.
 - **Restrictions.** With a catalog, the precheck fails where a `pof2`,
   `hierarchical` or `MPIDI_CH4_release_gather` restriction does not hold.
 - **Replies.** A reply's noise is drawn from (seed, request, occurrence);
@@ -1059,7 +1181,12 @@ collmodel cannot tell it from a server.
   above the sampled comm size. Finer growth (k log_k p, effects that show
   only at large p) needs cost models per algorithm.
 - The v1 p90 error estimate is unreliable (few random checks).
-- **Algorithm parameters** (§12): a model measures each algorithm at one
-  theta; tuned parameters per layout and size are being redesigned.
+- **Algorithm parameters** (§12): the candidate table covers circ_graph and
+  the radix algorithms; the trees, rings and ibcast scatterv_allgatherv come
+  later, and the catalog may later supply the candidates. Scaling past the
+  domain has one example shape and no evidence gate yet. Measuring sets the
+  parameters per request by CVAR, with the tuned algorithms' built-in trees
+  cleared; an inner call that reaches a tuned algorithm runs at the inner
+  selection's tree for it, or at its CVAR defaults without one.
 - **Auto algorithms** (§13): the model holds them (MPICH's selection with a
   tree, as a coll_algo), but no strategy measures them yet.
