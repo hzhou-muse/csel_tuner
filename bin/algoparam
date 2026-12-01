@@ -1,0 +1,103 @@
+#!/usr/bin/env python3
+import argparse
+import os
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+REPO = os.path.dirname(HERE)
+sys.path.insert(0, REPO)
+
+from csel_tuner.kinds import is_device  # noqa: E402
+from csel_tuner.param_campaign import plan, run  # noqa: E402
+from csel_tuner.tree import tree_args  # noqa: E402
+
+
+def parse_args(argv=None):
+    ap = argparse.ArgumentParser(description="Tune parameterized algorithms into param trees, a collparam/2 file "
+                                             "(docs/usage.md section 6.8, docs/param_trees.md).")
+    ap.add_argument("--algs", required=True, metavar="OP:ALG,...|all")
+    ap.add_argument("--own-twins", default="", metavar="OP:ALG,...")
+    ap.add_argument("--launch", default="host", choices=["host", "gpu", "device"])
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--model", metavar="FILE")
+    ap.add_argument("--refit", action="store_true")
+    ap.add_argument("--catalog", metavar="PATH")
+    ap.add_argument("--plan", action="store_true")
+    ap.add_argument("--req-s", type=float, metavar="SEC")
+    ap.add_argument("--max-node-h", type=float)
+    g = ap.add_argument_group("campaign")
+    g.add_argument("--screen-nodes", type=int, default=3)
+    g.add_argument("--screen-ppn", type=int, default=4)
+    g.add_argument("--sizes-per-octave", type=int, default=1)
+    g.add_argument("--keep-tol", type=float, default=0.05)
+    g.add_argument("--cap", type=int, default=12)
+    g.add_argument("--tie", type=float, default=0.05)
+    g.add_argument("--min-leaf", type=int, default=1)
+    g.add_argument("--scale", action="append", default=[], metavar="PARAM:AXIS:B")
+    tree_args(g)
+    g.set_defaults(max_regret=1.1)     # a parameter leaf costs nothing at run time: keep the worst cell close
+    g = ap.add_argument_group("interruptions")
+    g.add_argument("--log")
+    g.add_argument("--resume", action="store_true")
+    g.add_argument("--deadline", type=float)
+    g = ap.add_argument_group("live")
+    g.add_argument("--launcher")
+    g.add_argument("--site")
+    g.add_argument("--nodes", type=int)
+    g.add_argument("--ppn", type=int)
+    g.add_argument("--env", action="append", default=[], metavar="KEY=VALUE")
+    g.add_argument("--server", default=os.path.join(REPO, "server", "mpisrv"))
+    g.add_argument("--max-m", type=int, default=1 << 26)
+    g.add_argument("--batches", type=int, default=5)
+    g.add_argument("--timeout", type=float, default=300)
+    g = ap.add_argument_group("synthetic")
+    g.add_argument("--synthetic", action="store_true")
+    g.add_argument("--seed", type=int, default=0)
+    g.add_argument("--noise", type=float, default=0.01)
+    a = ap.parse_args(argv)
+    if not a.out.endswith(".model"):
+        print(f"warning: --out {a.out}: a parameter file is collparam/2 text; name it *.model", file=sys.stderr)
+    for s in a.scale:
+        f = s.split(":")
+        if len(f) != 3 or f[1] not in ("p", "N", "m"):
+            ap.error(f"--scale {s}: PARAM:AXIS:B with AXIS p, N or m")
+        try:
+            float(f[2])
+        except ValueError:
+            ap.error(f"--scale {s}: B is a number")
+    if a.refit and not a.model:
+        ap.error("--refit needs --model (the measurements to refit)")
+    if a.model and os.path.abspath(a.model) == os.path.abspath(a.out) and not a.refit:
+        ap.error("--out must not be the --model file when measuring again (a resumed run needs the file it started "
+                 "from)")
+    if a.resume and not a.log:
+        ap.error("--resume needs --log (the earlier job's journal)")
+    if a.plan:
+        if not (a.nodes and a.ppn and a.req_s):
+            ap.error("--plan needs --nodes, --ppn and --req-s (seconds per request on the system)")
+        return a
+    if a.site:
+        if not (a.nodes and a.ppn):
+            ap.error("--site needs --nodes and --ppn")
+        os.environ["SITE"] = a.site
+        cfg = os.path.join(REPO, "launch", "config.sh")
+        a.launcher = "bash -c 'source %s && launch %d %d \"$0\" \"$@\"'" % (cfg, a.nodes, a.ppn)
+    if a.synthetic:
+        a.nodes, a.ppn = a.nodes or 4, a.ppn or 8
+    elif not a.refit and not a.launcher:
+        ap.error("--site/--nodes/--ppn or --launcher is required unless --synthetic or --refit")
+    os.environ["LAUNCH"] = a.launch
+    os.environ["MEM"] = "device" if is_device(a.launch) else "host"
+    a.mem = os.environ["MEM"]
+    return a
+
+
+def main(argv=None):
+    a = parse_args(argv)
+    if a.plan:
+        return plan(a)
+    return run(a)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
