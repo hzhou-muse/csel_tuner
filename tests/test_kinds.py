@@ -75,7 +75,7 @@ def test_missing_inner():
         m = select_variant(default_tags("bcast"), [(1, 2)], {}, bits)
         a = argparse.Namespace(catalog=cat, op="bcast", exclude_algs="", algs=["nb"], inner_selection=sel,
                                synthetic=False, layouts=None, launch="host", max_stage=None,
-                               cvar_values=None, maps={}, grid=[1], inner_text=bcast_only)
+                               cvar_values=None, grid=[1], inner_text=bcast_only)
         collmodel.bind_algos(a, m)
         fail = lambda *x: sys.exit("probed")
         try:

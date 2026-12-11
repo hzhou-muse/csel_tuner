@@ -12,7 +12,7 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, REPO)
 
 from helpers import named, save, variant  # noqa: E402
-from csel_tuner.tree import fit_tree, prune_to  # noqa: E402
+from csel_tuner.tree import fit_tree, on_grid, prune_to  # noqa: E402
 
 ct = SourceFileLoader("colltree", os.path.join(REPO, "bin", "colltree")).load_module()
 LAYOUTS = [(1, 2), (1, 4), (1, 8), (2, 1), (2, 2), (2, 4)]
@@ -70,8 +70,8 @@ def test_leaf_cost_keeps_max_regret():
 
 def test_on_grid():
     v = np.array([0, 1, 2, 3, 4, 5, 16, 17, 2 ** 20])
-    assert list(ct.on_grid(v, 2)) == [1, 1, 2, 4, 4, 8, 16, 32, 2 ** 20]
-    assert list(ct.on_grid(v, 4)) == [1, 1, 4, 4, 4, 16, 16, 64, 4 ** 10]
+    assert list(on_grid(v, 2)) == [1, 1, 2, 4, 4, 8, 16, 32, 2 ** 20]
+    assert list(on_grid(v, 4)) == [1, 1, 4, 4, 4, 16, 16, 64, 4 ** 10]
 
 
 def thresholds(o, name):

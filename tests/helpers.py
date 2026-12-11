@@ -5,7 +5,6 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, REPO)
 sys.path.insert(0, os.path.join(REPO, "tools"))
 
-from csel_tuner.algo_params import param_map  # noqa: E402
 from csel_tuner.coll_algo import catalog_entry, coll_algo  # noqa: E402
 from csel_tuner import model_file  # noqa: E402
 from csel_tuner.variant import default_tags, one, select_variant  # noqa: E402
@@ -27,7 +26,7 @@ def model(v, name, info=None, tree=None):
         keys["restrictions"] = ",".join(info["restrictions"])
     if info.get("inner"):
         keys["inner"] = ",".join(info["inner"])
-    theta = param_map.from_dict(name, info["param_map"], v.coll) if info.get("param_map") else info.get("params")
+    theta = info.get("params")
     entry = catalog_entry(v.coll, name, keys)
     inner = coll_algo.auto(v.coll, tree) if tree and entry.inner else None
     return v.model(coll_algo(entry, theta, inner))

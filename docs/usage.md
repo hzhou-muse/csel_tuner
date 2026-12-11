@@ -21,7 +21,7 @@ released tuning file, see [csel_campaign.md](csel_campaign.md).
 |---|---|
 | `bin/collmodel` | builds models: one algorithm (v1) or several (v2) |
 | `bin/colltree` | turns a v2 model into an MPICH tuning file (v3) |
-| `bin/algoparam` | calibrates a parameterized algorithm's param map (circ_graph, rings, trees, radix k; docs/param_maps.md) |
+| `bin/algoparam` | tunes parameterized algorithms into param trees (§6.8, docs/param_trees.md) |
 | `bin/check_server_launch`, `bin/check_catalog_algorithms` | check a site's launch and that each catalog algorithm runs (§5) |
 | `bin/generate_plan_sets`, `bin/run_plan_set`, `bin/check_plan_results`, `bin/score_plan_results` | plan sets: fixed lists of requests run without a driver, to check a system and validate a tuning file (§9) |
 | `csel_tuner/` | the Python package (interpolation, server driver, builders) |
@@ -389,11 +389,10 @@ differ (design.md §11.5). To measure a unit from scratch rather than grow
 it, measure it without `--model` into its own file.
 
 **Convert older model files.** The tools read only collmodel/7 (and
-collparam/1, algoparam's). Older model files convert once (model_file.md,
-"Converting older files"):
+collparam/2, algoparam's). Older model files convert once (model_file.md, "Converting older files"):
 
 ```sh
-tools/convert_v6.py old.model --out new.model --params-out maps.model   # collmodel/6; param-map units to maps.model
+tools/convert_v6.py old.model --out new.model                    # collmodel/6
 tools/convert_legacy.py old.json --out old.model                 # collmodel/5, or /4 (one unit)
 tools/convert_legacy.py bcast.json:bcast.jsonl bcast2.json:bcast2.jsonl \
     --inner-selection bcast_tuning.json --out bcast4.model        # collmodel/3 with the journal of each run;
@@ -440,6 +439,9 @@ Also `--log`, `--resume`, `--deadline` (§6.5) and
 | `--timeout` | 300 | seconds to wait for a reply before killing the job |
 | `--rewarm-gap` | 0.05 | seconds of driver idle time after which a batch starts with a warm-up request |
 | `--env KEY=VALUE` | | extra environment for the launch |
+| `--param-map FILE` | | measure each algorithm with a param tree in this collparam/2 file at the tree's theta (§6.8) |
+| `--require-maps` | off | refuse a tuned algorithm (in the candidate table) without a param tree |
+| `--import-params` | off | with `--param-map`: a mapped algorithm's replies from the param campaign's measurements where it has the point |
 
 ### 6.5 Long runs, deadlines and interruptions
 
@@ -567,86 +569,66 @@ bin/colltree s3.model --out tuning.json      # s3 includes s2, which includes s1
 ### 6.8 Tuned algorithm parameters (`bin/algoparam`)
 
 A parameterized algorithm can be measured at tuned parameters instead of
-its CVAR defaults (design.md §12). The rules: circ_graph's `chunk_size` and
-`q_len` (an MPICH with pmodels/mpich#8186, where they are algorithm
-parameters), and the ring, tree, radix and scatterv_allgatherv rules
-(docs/param_maps.md lists the algorithms, constants and twins). One
-calibration per family (circ_graph) or blocking algorithm (the others) and
-memory kind, on the largest allocation the tuning file serves, then the
-usual collmodel run with the maps:
+its CVAR defaults: a param tree per algorithm gives its parameters per
+layout and size (design.md §12; the campaign, the candidate table and the
+reports: docs/param_trees.md). Tune once per launch kind, on the allocation
+the selection run uses, then measure with the trees:
 
 ```sh
 CAT=$MPICH_SRC/src/mpi/coll/coll_algorithms.txt
-A="--catalog $CAT --site aurora --nodes 32 --ppn 96 --out maps_host.model"
-bin/algoparam --op bcast --also ibcast,allgather $A --log cg_bcast.log
-bin/algoparam --op allreduce --also reduce $A --log cg_allreduce.log
-bin/algoparam --op bcast --alg pipelined_tree $A --log pt.log       # writes ibcast tsp_tree too
-bin/algoparam --op ibcast --alg tsp_ring $A --log ring.log
-bin/algoparam --op allreduce --alg recexch $A --log rx.log          # and the iallreduce twins
-bin/collmodel --colls bcast,ibcast,allgather,reduce:all,allreduce:all --algs all --max-stage 1 \
-    --catalog $CAT --param-map maps_host.model --site aurora --nodes 32 --ppn 96 --out s1.model --log s1
-bin/colltree s1.model --out tuning.json        # mapped leaves carry the theta of their region
+A="--catalog $CAT --site mysite --nodes 8 --ppn 64"
+bin/algoparam --plan --algs all --nodes 8 --ppn 64 --req-s 0.05 --max-node-h 4 --out x.model   # the launches
+bin/algoparam --algs bcast:circ_graph,allreduce:recexch $A --out params_host.model --log p1.journal
+bin/algoparam --algs bcast:circ_graph,allreduce:recexch $A --model params_host.model --out params2.model  # again
+bin/collmodel --colls bcast,ibcast,allreduce:all --algs all --max-stage 1 --param-map params2.model \
+    --catalog $CAT --site mysite --nodes 8 --ppn 64 --out s1.model --log s1
+bin/colltree s1.model --node-aware --out tuning.json    # mapped leaves {} plus their params- subtrees
 ```
 
-- circ_graph: algoparam measures rows of chunk sizes at three layouts (1 x
-  ppn, 2x1, the full allocation; `--rows` changes them), fits the rule's
-  constants, sweeps q_len at m >= 16M (`--qlen`, `--qlen-at`; `--qlen ''`
-  skips it), and prints the regret of the rule and of the default per row
-  cell.
-- The other rules measure, per node scope, every candidate theta of the
-  rule (param_maps.md §3) at the rows `1xP`, `NxP` and `Nx1` (N and P the
-  allocation's nodes and ranks per node) at `--sizes` (default
-  `8,128,2K,32K,512K,8M,64M`, reductions up to 8M), fit each scope's
-  constants and forms, and print per scope the regret of the rule, of the
-  MPICH default and of the per-layout oracle, then per cell the best
-  theta and the rule's. A scope the allocation does not reach keeps the
-  rule's defaults.
-- `--set A=16K` fixes a constant (`--set multi.A=16K` in one node scope;
-  names too: `--set multi.form=topo`, `--set single.ttl=kary`).
-  `--refit cal.model` refits from the recorded measurements without
-  measuring, with the constants the earlier fit had fixed fixed again (the
-  fit report keeps them, `"set"`); a `--set` replaces one, `--unset A`
-  drops one. `--refit` repeated fits the measurements of several files
-  together: repeats in separate launches (each launch's equivalent theta
-  count once, the launches as a geometric mean). The output is a parameter
-  model file (collparam/1, model_file.md) with a unit per collective (and,
-  for the newer rules, per algorithm: an `alg` tag); an existing file
-  keeps its other units.
-- Twins: the newer rules write, with the calibrated algorithm, the units of
-  its nonblocking twins (e.g. ibcast tsp_tree with bcast pipelined_tree;
-  `--no-twins` leaves them out); circ_graph takes `--also` (collectives of
-  its family). `--also OP:ALG` names others of the same family.
-- `--score maps.model --refit heldout.model` scores a calibrated map at
-  the measurements of another calibration (held-out layouts), its constants
-  as they are, and writes nothing (param_maps.md §4).
-- A file with host and gpu units: `--refit cg.model --launch gpu --op bcast
-  --out cg.model` refits the gpu unit (that launch kind, else one with the
-  same buffers, as `--param-map` picks) and, without `--also`, the units that
-  carry its map (ibcast, allgather); the other units stay.
-- Device buffers: `--launch gpu` (or `device`), with a separate output, e.g.
-  `cg_gpu.model`. MPICH clamps a packed chunk to the pool cell
-  `MPIR_CVAR_CIRC_GRAPH_CHUNK_SIZE` (default 128K), so set the cell to the
-  cap you want measured (`--env MPIR_CVAR_CIRC_GRAPH_CHUNK_SIZE=524288` on
-  both algoparam and collmodel).
-- `--alg` (default `circ_graph`) is the algorithm and `--rule` its param
-  rule, `csel_tuner/param_<rule>.py` (default: the rule serving `--op
-  --alg`). The rule adds options of its own; circ_graph's: `--rows
-  LAYOUT:SIZES;...` (default
-  `1xP:16K,64K,4M,64M;2x1:16K,64K,4M,64M;NxP:256K,512K,1M`), `--qlen` (the
-  q_len values swept, default `2,4,8,16,32`; `''` for none), `--qlen-at
-  LAYOUT:SIZES;...` (default `NxP:16M,64M`), and `--pct` (the fit minimizes
-  this percentile of regret, default 98); the others': `--rows`, `--sizes`
-  and `--pct`.
-- `--synthetic` answers from a made-up server whose best theta is a truth
-  map (the rule's defaults, `--truth [SCOPE.]CONST=VALUE` to change one;
-  `--noise`, `--seed`): the calibration and fit end to end without a
-  cluster, as the tests do. `--nodes` and `--ppn` give its allocation.
-- `--catalog` checks that the catalog's `extra_params` and `cvar_params` of
-  every algorithm written are the rule's.
-- collmodel prints each map it measures at. A model with a map measures at
-  it in every later run (`--model`); another `--param-map` for the same
-  algorithm is refused. A request carries at most 8 `cvar.*` (the
-  algorithm and its parameters).
+| Option | Default | Meaning |
+|---|---|---|
+| `--algs OP:ALG,...` | | the algorithms to tune, from the candidate table (`csel_tuner/param_candidates.py`); `all`: the whole table. A twin (e.g. `iallreduce:tsp_recexch`) takes its blocking twin's tree |
+| `--own-twins OP:ALG,...` | | measure these twins on their own (their twin's candidates, their own CVARs) |
+| `--launch` | `host` | the launch kind: `host`, `gpu`, `device`; one per run, a unit per collective and launch kind in the output |
+| `--out FILE` | | the collparam/2 file; an existing file keeps its other units and algorithms |
+| `--model FILE` | | measure the file's survivors again in another launch (no screen) and fit both launches (the least time per cell); `--out` must be another file |
+| `--refit` | off | with `--model`: refit from its measurements, measuring nothing (e.g. with other tree options) |
+| `--catalog PATH` | | check the table's parameters and CVARs against the catalog; an algorithm the catalog lacks is skipped |
+| `--cap` | 12 | at most this many survivors (plus the default); an algorithm with no more candidates skips the screen |
+| `--keep-tol` | 0.05 | the screen keeps every candidate within this of a cell's best somewhere |
+| `--screen-nodes`, `--screen-ppn` | 3, 4 | the screen's layouts: this many node counts and ppn values spread over the allocation's |
+| `--sizes-per-octave` | 1 | the sizes: collmodel's grid thinned to this many per octave; the screen takes every other one |
+| `--tie` | 0.05 | regrets within this of a cell's best count as none (noise) |
+| `--min-leaf` | 1 | the fewest cells per leaf |
+| `--scale PARAM:AXIS:B` | | store the example scaling rule for PARAM past the domain's edge along `p`, `N` or `m` (design.md §12) |
+| tree options | colltree's | `--features` (default and at most `comm_size,msg_size,num_nodes,ppn`: the conditions MPICH allows in a parameter tree), `--tol`, `--max-regret` (default 1.1), `--max-leaves`, `--max-depth`, `--leaf-cost`, `--msg-grid`, `--comm-grid` (§7) |
+| `--plan` | | print each algorithm's requests and node-hours (`--req-s`: seconds per request on the system; needs `--nodes`, `--ppn`) and, with `--max-node-h`, the algorithms packed into launches; measures nothing |
+| `--log`, `--resume`, `--deadline` | | one journal for the run (§6.5); a resumed run must keep its settings |
+| `--synthetic` | off | answer from the parameters' ground truth (design.md §14; `--seed`, `--noise`, `--nodes` 4, `--ppn` 8) |
+| `--site`, `--nodes`, `--ppn`, `--launcher`, `--env`, `--server`, `--max-m`, `--batches`, `--timeout` | | as collmodel's |
+
+- It prints per algorithm the screen (candidates near a best, kept, the
+  worst regret of the kept set), the full grid, and the tree: its leaves and
+  depth, its regret against the best survivor per cell and the MPICH
+  default's, its domain.
+- collmodel `--param-map FILE` measures each algorithm with a tree for the
+  unit's collective and launch kind (a twin: its twin's) at the tree's
+  theta per request (`cvar.*`, at most 8 per request); it prints each one
+  and each tuned algorithm left at its CVAR defaults (`--require-maps`:
+  an error). `--import-params` takes a mapped algorithm's replies from the
+  campaign's measurements where it has the point (the same MPICH library;
+  the campaign's allocation). A model keeps measuring at its trees
+  (`--model`); another tree for an algorithm needs a new model.
+- colltree writes a mapped algorithm's selection leaves as `{}` and its tree
+  as a `params-<leaf function>-<mask>[-gpu]` subtree (an MPICH with
+  parameter trees loads them), and reports per subtree its leaves, distinct
+  theta and the grid points past the tree's domain; `--max-size` and
+  `--max-nodes` expand a scaling rule there (§7).
+- The parameter CVARs reach only the measured algorithm, which mpisrv forces
+  by its algorithm CVAR; inner calls take their parameters from the inner
+  selection (design.md §12).
+- Device buffers: `--launch gpu` with its own allocation (`--ppn` one rank
+  per GPU) into the same file; `--param-map` picks units by launch kind.
 
 ## 7. Make and load the tuning file (`bin/colltree`)
 
@@ -683,7 +665,8 @@ predicted regret and the algorithms used.
 | `--format` | `reserved` | `reserved`: MPICH's reserved set names, reached by its built-in dispatch; `legacy`: the `<op>-intra-auto` dispatches, `<op>-intra-main` swap choices and `name=main`, for an MPICH without the reserved names |
 | `--nested-dispatch` | off | with `--format legacy`: dispatch on restrictions with nested conditions instead of `dispatch=` (MPICH without pmodels/mpich#8048) |
 | `--buffer-swap` | off | host models only, and the file is to measure `buffer_swap`: every device-buffer call swaps to host buffers and takes the host tree (the local set `<op>-intra-<gpu_local bit>` is `buffer_swap`; legacy: `<op>-intra-main` is `{gpu_local: buffer_swap, any: call=auto}`). With a model of device buffers, colltree chooses the swap itself (below) |
-| `--param ALG.KEY=VALUE` | | override an algorithm leaf's parameter, e.g. `tree.k=4`; by default the leaves get the parameters the model recorded (the CVAR values of the measurements, model_file.md) |
+| `--param ALG.KEY=VALUE` | | override an algorithm leaf's parameter, e.g. `tree.k=4`; by default the leaves get the parameters the model recorded (the CVAR values of the measurements, model_file.md), and a mapped algorithm's leaves are `{}` with its params- subtree (all of its parameters) |
+| `--max-size M`, `--max-nodes N` | none | expand a param tree's scaling rule past its domain into splits of its `params-` subtree up to this message size and node count; without them the edge theta is held |
 
 A compact file for MPICH's built-in default (subtrees of a few levels, no
 node conditions), spliced into the source tree:
@@ -911,7 +894,7 @@ smp's inner calls follow it.
 python3 tests/test_interp.py     # numpy only
 python3 tests/test_tree.py       # numpy only
 python3 tests/test_synthetic.py  # a synthetic run end to end: model file, refit, colltree
-python3 tests/test_resume.py     # a cut journal resumes to the same model
+python3 tests/test_resume.py     # a cut journal resumes to the same model; another param tree or a rule map refused
 python3 tests/test_restrict.py   # catalog, precheck, sets, dispatch, builds with sets
 python3 tests/test_extend.py     # adding an algorithm and layouts to a model, resume
 python3 tests/test_growth_anchors.py  # growth anchors (point set, fit unchanged, top-up, resume), growth classes, guard
@@ -921,18 +904,13 @@ python3 tests/test_gpu.py        # memory-kind restrictions; colltree merging ho
 python3 tests/test_reserved.py   # colltree's reserved set names: dispatch(<mask>) fallbacks, tie aliases, local and -gpu sets, same choices as legacy
 python3 tests/test_kinds.py      # restriction kinds, variants; inner trees in --inner-selection
 python3 tests/test_stages.py     # algorithm stages from inner calls; disabled algorithms, leaf names and parameters
-python3 tests/test_coll_algo.py  # coll_algo keys (theta, param map, inner, auto), restrictions, a tree's default restrictions
+python3 tests/test_coll_algo.py  # coll_algo keys (theta, param tree, inner, auto), restrictions, a tree's default restrictions
 python3 tests/test_algo_model.py  # algo_model: data and fit apart, refit from measurements, merge of a later block, left_out
 python3 tests/test_collection.py  # colltree over several collectives and variants, --colls, --with, staleness
-python3 tests/test_params.py     # param maps: rule modules, version check, parameter files, a synthetic run with a map, algoparam --refit (--launch), colltree leaves; scoped maps in collmodel and colltree (num_nodes splits)
-python3 tests/test_param_circ_graph.py  # the circ_graph rule: its output pinned for its version, the calibration fit
-python3 tests/test_param_ring.py        # the ring, tree, radix and scatterv_allgatherv rules: output pinned
-python3 tests/test_param_tree.py        #   for the version, twins, a synthetic algoparam run (and refit);
-python3 tests/test_param_radix.py       #   ring also repeats and --score, radix the replayed schedules
-python3 tests/test_param_scatterv_allgatherv.py
 python3 tests/test_include.py    # include: relative paths, nesting, cycles, sha256, merges and their report, save, --model, --merge
-python3 tests/test_convert.py    # tools/convert_legacy.py (JSON) and convert_v6.py (collmodel/6) to collmodel/7, the same colltree output
-python3 tests/test_model_file.py # collmodel/7 and collparam/1: round trip, hand edits, errors, a block cut short, merge on load, append
+python3 tests/test_convert.py    # tools/convert_legacy.py (JSON) and convert_v6.py (collmodel/6) to collmodel/7, the same colltree output; param maps refused
+python3 tests/test_model_file.py # collmodel/7 and collparam/2: round trip, hand edits, errors, param trees in keys, rule maps refused, a block cut short, merge on load, append
+python3 tests/test_param_trees.py  # algoparam recovers a synthetic truth; param_tree; pruning; resume, refit, a second launch; twins; collmodel --param-map, --require-maps, --import-params; colltree's params- subtrees and scaling
 ```
 
 They also run under pytest.
