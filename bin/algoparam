@@ -50,6 +50,7 @@ def parse_args(argv=None):
     g.add_argument("--max-m", type=int, default=1 << 26)
     g.add_argument("--batches", type=int, default=5)
     g.add_argument("--timeout", type=float, default=300)
+    g.add_argument("--max-req-s", type=float, metavar="SEC")
     g = ap.add_argument_group("synthetic")
     g.add_argument("--synthetic", action="store_true")
     g.add_argument("--seed", type=int, default=0)

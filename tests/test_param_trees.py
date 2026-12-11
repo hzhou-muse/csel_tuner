@@ -155,6 +155,23 @@ def test_resume_refit_again():
         assert {r["job"] for r in x.data.meas} == {0, 1}
 
 
+def test_max_req_s():
+    # requests predicted above --max-req-s are left out at a layout's larger sizes, journaled, kept on resume
+    with tempfile.TemporaryDirectory() as tmp:
+        p = lambda x: os.path.join(tmp, x)
+        base = ["algoparam", "--synthetic", "--algs", "igather:tsp_tree", *SMALL]
+        tool(*base, "--out", p("a.model"))
+        r = tool(*base, "--max-req-s", "0.005", "--out", p("b.model"), "--log", p("b.log"))
+        assert "guard: " in r.stdout, r.stdout
+        reps = [json.loads(line)["rep"] for line in open(p("b.log")) if '"req"' in line]
+        guarded = [x for x in reps if x["status"] == "guarded"]
+        assert guarded and all(x["wall_us"] == 0.0 for x in guarded)
+        r = tool(*base, "--max-req-s", "0.005", "--out", p("c.model"), "--log", p("b.log"), "--resume")
+        assert " 0 requests sent" in r.stdout and "guard: %d " % len(guarded) in r.stdout, r.stdout
+        meas = lambda f: len(model_file.load(f)[0].models["tsp_tree"].data.meas)
+        assert meas(p("b.model")) == len(reps) - len(guarded) < meas(p("a.model"))
+
+
 def test_twins():
     with tempfile.TemporaryDirectory() as tmp:
         out = os.path.join(tmp, "p.model")

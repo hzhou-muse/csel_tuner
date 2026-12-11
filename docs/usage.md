@@ -604,6 +604,7 @@ bin/colltree s1.model --node-aware --out tuning.json    # mapped leaves {} plus 
 | tree options | colltree's | `--features` (default and at most `comm_size,msg_size,num_nodes,ppn`: the conditions MPICH allows in a parameter tree), `--tol`, `--max-regret` (default 1.1), `--max-leaves`, `--max-depth`, `--leaf-cost`, `--msg-grid`, `--comm-grid` (§7) |
 | `--plan` | | print each algorithm's requests and node-hours (`--req-s`: seconds per request on the system; needs `--nodes`, `--ppn`) and, with `--max-node-h`, the algorithms packed into launches; measures nothing |
 | `--log`, `--resume`, `--deadline` | | one journal for the run (§6.5); a resumed run must keep its settings |
+| `--max-req-s SEC` | off | leave out a candidate at a layout's larger sizes once its next request is predicted (its last request's wall time scaled by the size ratio) above SEC; such points are journaled as `guarded` (a resume keeps them) and count as failed in the screen and the fit |
 | `--synthetic` | off | answer from the parameters' ground truth (design.md §14; `--seed`, `--noise`, `--nodes` 4, `--ppn` 8) |
 | `--site`, `--nodes`, `--ppn`, `--launcher`, `--env`, `--server`, `--max-m`, `--batches`, `--timeout` | | as collmodel's |
 

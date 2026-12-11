@@ -172,23 +172,33 @@ class synthetic_transport:
 class measurer:
     def __init__(self, a, transport, journal):
         self.a, self.tr, self.journal = a, transport, journal
-        self.n_sent = self.n_cached = 0
+        self.n_sent = self.n_cached = self.n_guarded = 0
         self.wall_us = 0.0
         self.deadline = time.time() + a.deadline if a.deadline else None
+        self.max_req_s = getattr(a, "max_req_s", None)
 
-    def cell(self, t, n, q, m, thetas):
+    def cell(self, t, n, q, m, thetas, skip=None):
         # the time of each distinct theta at one cell (None: it failed): [(theta, rep)]
+        # skip: {index: predicted s}, thetas the guard leaves out unless the journal has them
         send, make_req, *_ = self.tr.op(t.op)
         reqs = [dict(make_req(n, q, t.alg, m), **t.cvars(th)) for th in thetas]
         out = [None] * len(reqs)
         todo = []
         for i, r in enumerate(reqs):
             rep = self.journal.take(r)
-            if rep is None:
+            if rep is None and skip and i in skip:
+                rep = {"status": "guarded", "msg": "request predicted %.3g s, above --max-req-s %g"
+                       % (skip[i], self.max_req_s), "wall_us": 0.0}
+                self.journal.write({"req": r, "rep": rep})
+                self.n_guarded += 1
+                out[i] = rep
+            elif rep is None:
                 todo.append(i)
             else:
                 out[i] = rep
                 self.n_cached += 1
+                if rep.get("status") == "guarded":
+                    self.n_guarded += 1
         if todo:
             if self.deadline and time.time() > self.deadline:
                 raise Deadline()
@@ -212,14 +222,33 @@ class measurer:
         return list(zip(thetas, out))
 
     def cells(self, t, x, cells, cands, job):
-        # measure every candidate (each distinct theta once per cell) at the cells into model x
+        # measure every candidate (each distinct theta once per cell) at the cells into model x.
+        # With --max-req-s, a candidate whose request at the next size of a layout is predicted (its last
+        # request's wall time, scaled by the size ratio) above the limit is left out there and at every larger
+        # size of that layout: the cells come per layout, smallest size first. It counts as failed in the fit.
+        last = {}                       # (N, ppn, candidate) -> (m, request wall s, measured or predicted)
         for n, q, m in cells:
-            distinct = {}
+            distinct, owners = {}, {}
             for c in cands:
                 th = t.canon(c, n * q, m)
-                distinct.setdefault(theta_str(th), th)
-            for th, rep in self.cell(t, n, q, m, list(distinct.values())):
-                if rep.get("status") == "ok":
+                k = theta_str(th)
+                distinct.setdefault(k, th)
+                owners.setdefault(k, []).append(theta_str(c))
+            keys = list(distinct)
+            skip = {}
+            if self.max_req_s is not None:
+                for i, k in enumerate(keys):
+                    pred = [last[(n, q, c)][1] * m / last[(n, q, c)][0] for c in owners[k] if (n, q, c) in last]
+                    if len(pred) == len(owners[k]) and min(pred) > self.max_req_s:
+                        skip[i] = min(pred)
+            for i, (th, rep) in enumerate(self.cell(t, n, q, m, [distinct[k] for k in keys], skip)):
+                st = rep.get("status")
+                for c in owners[keys[i]]:
+                    if st == "ok":
+                        last[(n, q, c)] = (m, float(rep.get("wall_us", 0.0)) / 1e6)
+                    elif st == "guarded":
+                        last[(n, q, c)] = (m, skip.get(i, 2 * self.max_req_s if self.max_req_s else math.inf))
+                if st == "ok":
                     x.data.add_meas(job, n, q, m, rep["t_us"], rep["wall_us"], theta=th)
                 else:
                     x.data.add_precheck(job, n, q, False, "theta %s: %s" % (theta_str(th), rep.get("msg", "")))
@@ -385,6 +414,7 @@ def run_alg(t, m, a, job, u):
         send, make_req, layouts, sizes, over = m.tr.op(t.op)
         g = grid(layouts, sizes, a, over)
     lines = []
+    g0 = m.n_guarded if m is not None else 0
     if again:
         if x.fit is None or "survivors" not in x.fit.report:
             sys.exit(f"--model: {t.name} has no fit to take its survivors from")
@@ -416,6 +446,9 @@ def run_alg(t, m, a, job, u):
                  f"p90 {r['p90']} max {r['max']}" + (f"; MPICH default: geomean {dr['geomean']} p90 {dr['p90']} "
                                                      f"max {dr['max']}" if dr else ""))
     lines.append("  " + pt.describe())
+    if m is not None and m.n_guarded > g0:
+        lines.append(f"  guard: {m.n_guarded - g0} requests left out (predicted above --max-req-s {m.max_req_s:g} s, "
+                     f"at a layout's larger sizes), counted as failed")
     return x, lines
 
 
@@ -432,6 +465,8 @@ def run(a):
     settings = {k: getattr(a, k) for k in SAME_ON_RESUME if k not in ("algs", "screen")}
     settings.update(algs=[t.name for t in algs], screen=[a.screen_nodes, a.screen_ppn], tool=VERSION,
                     start=round(time.time(), 3), base=model_file.sha256_of(a.model)[:16] if a.model else None)
+    if getattr(a, "max_req_s", None) is not None:     # only when given; not a resume key (guarded requests stay)
+        settings["max_req_s"] = a.max_req_s
     if journal.jobs:
         diff = [k for k in SAME_ON_RESUME + ["base"] if journal.jobs[0].get(k) != settings.get(k)]
         if diff:
