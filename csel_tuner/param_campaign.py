@@ -10,7 +10,7 @@ from . import model_file
 from .algo_params import X_OF, param_tree
 from .coll_algo import catalog, catalog_entry, coll_algo, theta_str
 from .layouts import axis_values, size_grid
-from .param_candidates import TABLE, TWINS, cvar_name, param
+from .param_candidates import TABLE, TWINS, canon_theta, combos, cvar_name, param
 from .run_unit import Journal, live
 from .server import ServerError
 from .synthetic import param_server
@@ -31,16 +31,13 @@ class tuned:
     def __init__(self, op, alg, entry=None):
         self.op, self.alg = op, alg
         if (op, alg) in TABLE:
-            self.params = TABLE[(op, alg)]
+            self.params, self.src = TABLE[(op, alg)], (op, alg)
         else:                       # a twin measured on its own: its twin's values, its own CVARs
-            (sop, salg), cvars = TWINS[(op, alg)]
+            self.src, cvars = TWINS[(op, alg)]
             self.params = [param(x.name, cvars[x.name], x.default, x.values, x.kind)
-                           for x in TABLE[(sop, salg)] if x.name in cvars]
+                           for x in TABLE[self.src] if x.name in cvars]
         self.entry = entry or catalog_entry(op, alg, {})
-        cands = [{}]
-        for x in self.params:
-            cands = [dict(c, **{x.name: v}) for c in cands for v in x.values]
-        self.candidates = cands
+        self.candidates = combos(self.src, self.params)
         self.default = {x.name: x.default for x in self.params}
 
     @property
@@ -48,7 +45,7 @@ class tuned:
         return "%s:%s" % (self.op, self.alg)
 
     def canon(self, theta, p, m):
-        return {x.name: x.canon(theta[x.name], p, m) for x in self.params}
+        return canon_theta(self.src, self.params, {x.name: theta[x.name] for x in self.params}, p, m)
 
     def cvars(self, theta):
         return {"cvar." + cvar_name(self.op, x.cvar): theta[x.name] for x in self.params}
@@ -143,16 +140,42 @@ class live_transport:
             self.ops[op] = (send, make_req, layouts, list(sizes), getattr(ua, "over_limit", None))
         return self.ops[op]
 
+    def alive(self):
+        srv = self.shared.get("srv")
+        return srv is None or srv.p.poll() is None
+
+    def restart(self):
+        self.shared["srv"].restart()
+
     def close(self, wait=30):
         if self.shared.get("srv"):
             self.shared["srv"].close(wait=wait)
 
 
 class synthetic_transport:
+    # --synthetic-crash KEY=VALUE,...: a request with all these fields (cvar.* included) kills the server,
+    # which then refuses every request until a restart (tests the crash handling)
     def __init__(self, a):
         self.srv = param_server(a.launch, a.seed, a.noise)
         self.a = a
         self.meta = {"synthetic": {"seed": a.seed, "noise": a.noise}, "library": "synthetic"}
+        self.crash = dict(kv.split("=", 1) for kv in filter(None, (getattr(a, "synthetic_crash", "") or "").split(",")))
+        self.dead = False
+
+    def send(self, reqs, occurrences=None, timeout_ok=False):
+        if self.dead:
+            raise ServerError("server exited with 1")
+        for r in reqs:
+            if self.crash and all(str(r.get(k)) == v for k, v in self.crash.items()):
+                self.dead = True
+                raise ServerError("server closed its output; exit code 1")
+        return self.srv.send(reqs, occurrences, timeout_ok)
+
+    def alive(self):
+        return not self.dead
+
+    def restart(self):
+        self.dead = False
 
     def op(self, op):
         a = self.a
@@ -160,7 +183,7 @@ class synthetic_transport:
 
         def make_req(n, ppn, alg, m):
             return {"op": op, "alg": alg, "m": m, "p": n * ppn, "ppn": ppn, "batches": a.batches}
-        return self.srv.send, make_req, layouts, size_grid(a.max_m), None
+        return self.send, make_req, layouts, size_grid(a.max_m), None
 
     def close(self, wait=30):
         pass
@@ -172,7 +195,8 @@ class synthetic_transport:
 class measurer:
     def __init__(self, a, transport, journal):
         self.a, self.tr, self.journal = a, transport, journal
-        self.n_sent = self.n_cached = self.n_guarded = 0
+        self.n_sent = self.n_cached = self.n_guarded = self.n_crashes = 0
+        self.max_crashes = getattr(a, "max_crashes", 20)
         self.wall_us = 0.0
         self.deadline = time.time() + a.deadline if a.deadline else None
         self.max_req_s = getattr(a, "max_req_s", None)
@@ -205,21 +229,44 @@ class measurer:
             try:
                 reps = send([reqs[i] for i in todo], [0] * len(todo))
             except ServerError:
-                reps = []
-                for i in todo:          # one by one: which theta fails
-                    try:
-                        reps += send([reqs[i]], [0])
-                    except ServerError as e:
-                        reps.append({"status": "error", "msg": str(e).splitlines()[0] if str(e) else "error",
-                                     "wall_us": 0.0})
+                reps = self.one_by_one(send, [reqs[i] for i in todo])
             for i, rep in zip(todo, reps):
                 out[i] = rep
                 self.journal.write({"req": reqs[i], "rep": rep})
             self.journal.flush()
-            self.n_sent += len(todo)
+            self.n_sent += len(reps)
+            if len(reps) < len(todo):
+                raise Stop("%d server crashes, more than --max-crashes %d" % (self.n_crashes, self.max_crashes))
         for rep in out:
             self.wall_us += float(rep.get("wall_us", 0.0))
         return list(zip(thetas, out))
+
+    def restart(self):
+        try:
+            self.tr.restart()
+        except ServerError as e:
+            raise Stop("the server does not restart: %s" % (str(e).splitlines()[0] if str(e) else "error"))
+
+    def one_by_one(self, send, reqs):
+        # after a batch failed: which theta fails. A dead server is restarted before each request, so a crash
+        # is blamed on the request that caused it, not on the ones after it. Stops (a short list) past
+        # --max-crashes.
+        reps = []
+        for r in reqs:
+            if not self.tr.alive():
+                self.restart()
+            try:
+                reps += send([r], [0])
+            except ServerError as e:
+                msg = str(e).splitlines()[0] if str(e) else "error"
+                if not self.tr.alive():
+                    self.n_crashes += 1
+                    msg = "server crashed: " + msg
+                    print(f"warning: {msg} at {r}", file=sys.stderr)
+                reps.append({"status": "error", "msg": msg, "wall_us": 0.0})
+                if self.n_crashes > self.max_crashes:
+                    break
+        return reps
 
     def cells(self, t, x, cells, cands, job):
         # measure every candidate (each distinct theta once per cell) at the cells into model x.
@@ -254,8 +301,13 @@ class measurer:
                     x.data.add_precheck(job, n, q, False, "theta %s: %s" % (theta_str(th), rep.get("msg", "")))
 
 
-class Deadline(Exception):
+class Stop(Exception):
     pass
+
+
+class Deadline(Stop):
+    def __init__(self):
+        super().__init__("deadline")
 
 
 # ---- from measurements to a tree -----------------------------------------------------------------
@@ -491,9 +543,9 @@ def run(a):
             x, lines = run_alg(t, m, a, u.job, u)
             for line in lines:
                 print(line)
-    except Deadline:
-        stopped = "deadline"
-        print("--deadline: stopped; the journal keeps what was measured (--resume continues)", file=sys.stderr)
+    except Stop as e:
+        stopped = str(e)
+        print(f"stopped ({stopped}); the journal keeps what was measured (--resume continues)", file=sys.stderr)
     finally:
         if tr is not None:
             tr.close()
@@ -517,8 +569,14 @@ def run(a):
         u.models = {k: x for k, x in u.models.items() if x.fit is not None}
         prev = find(old, u.tags)
         if prev is not None:
-            for k, x in prev.models.items():
-                u.models.setdefault(k, x)
+            # the --out file's other algorithms win over the --model base's copies of them (a later launch of
+            # a sibling algorithm must not put the base's back); this run's algorithms win over both
+            mine = {t.alg for t in algs if t.op == u.coll and t.alg in u.models}
+            part = copy.deepcopy(prev)
+            part.models = {k: x for k, x in prev.models.items() if k not in mine}
+            for k in part.models:
+                u.models.pop(k, None)
+            u.merge(part)
             old.remove(prev)
         old.append(u)
     model_file.save(a.out, old)

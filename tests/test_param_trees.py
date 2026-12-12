@@ -326,3 +326,66 @@ if __name__ == "__main__":
     test_device_only_default()
     test_scaling_expansion()
     print("ok")
+
+
+def test_tree_candidates():
+    from csel_tuner.param_candidates import canon
+    assert len(candidates("bcast", "tree")) == 42
+    pt = candidates("bcast", "pipelined_tree")
+    assert len(pt) == 144 and not any(c["tree_type"] != "kary" and c["k"] < 2 for c in pt)
+    c = lambda alg, p, m, **th: dict(canon("bcast", alg, th, p, m))
+    # flat trees: kary k >= p-1, knomial k >= p (knomial_1 and _2 alike); one tree at p == 2
+    assert c("tree", 8, 64, tree_type="kary", k=16, is_non_blocking=1)["k"] == 7
+    assert c("tree", 8, 64, tree_type="knomial_2", k=8, is_non_blocking=1) == \
+        c("tree", 8, 64, tree_type="knomial_1", k=16, is_non_blocking=1)
+    assert c("tree", 2, 64, tree_type="knomial_2", k=4, is_non_blocking=1) == \
+        c("tree", 2, 64, tree_type="kary", k=2, is_non_blocking=1)
+    # recv_pre_posted acts only past 3 chunks
+    th = dict(tree_type="kary", k=2, is_non_blocking=1, chunk_size=8192, recv_pre_posted=1)
+    assert c("pipelined_tree", 16, 3 * 8192, **th)["recv_pre_posted"] == 0
+    assert c("pipelined_tree", 16, 4 * 8192, **th)["recv_pre_posted"] == 1
+
+
+def test_tree_synthetic():
+    # enum values (tree_type) through a synthetic campaign
+    with tempfile.TemporaryDirectory() as tmp:
+        out = os.path.join(tmp, "t.model")
+        tool("algoparam", "--synthetic", "--algs", "bcast:tree,bcast:pipelined_tree", *SMALL, "--out", out)
+        (u,) = model_file.load(out)
+        for alg in ("tree", "pipelined_tree"):
+            th = u.models[alg].fit.theta(point(32, 4096, 4, 8))
+            assert isinstance(th["tree_type"], str) and th["tree_type"] in ("kary", "knomial_1", "knomial_2")
+
+
+def test_server_crash():
+    # a crash is blamed on the request that caused it (restart, then one by one), and --max-crashes stops
+    with tempfile.TemporaryDirectory() as tmp:
+        p = lambda x: os.path.join(tmp, x)
+        base = ["algoparam", "--synthetic", "--algs", "igather:tsp_tree", *SMALL,
+                "--synthetic-crash", "cvar.MPIR_CVAR_IGATHER_TREE_KVAL=16,p=32"]
+        tool(*base, "--out", p("a.model"), "--log", p("a.log"))
+        rows = [json.loads(line) for line in open(p("a.log")) if '"req"' in line]
+        bad = [r for r in rows if r["rep"]["status"] != "ok"]
+        assert bad and all(r["req"]["cvar.MPIR_CVAR_IGATHER_TREE_KVAL"] == 16 and r["req"]["p"] == 32
+                           and r["rep"]["msg"].startswith("server crashed") for r in bad)
+        r = tool(*base, "--max-crashes", "0", "--out", p("b.model"), "--log", p("b.log"), check=False)
+        assert r.returncode == 1 and "more than --max-crashes 0" in r.stderr and not os.path.exists(p("b.model"))
+
+
+def test_sibling_launches():
+    # second launches of two algorithms of one collective, one at a time into one --out: each keeps its own
+    with tempfile.TemporaryDirectory() as tmp:
+        p = lambda x: os.path.join(tmp, x)
+        both = "allgather:circ_graph,allgather:k_brucks"
+        tool("algoparam", "--synthetic", "--algs", both, *SMALL, "--out", p("a.model"))
+        for alg in both.split(","):
+            again = ["algoparam", "--synthetic", "--seed", "1", "--algs", alg, *SMALL, "--model", p("a.model")]
+            tool(*again, "--out", p("b.model"))
+            tool(*again, "--out", p(alg + ".model"))
+        (b,) = model_file.load(p("b.model"))
+        for alg in both.split(","):
+            k = alg.split(":")[1]
+            (c,) = model_file.load(p(alg + ".model"))
+            assert b.models[k].fit.hash == c.models[k].fit.hash, k
+            assert len(b.models[k].data.meas) == len(c.models[k].data.meas), k
+            assert len({r["job"] for r in b.models[k].data.meas}) == 2, k

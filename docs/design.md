@@ -1182,9 +1182,9 @@ collmodel cannot tell it from a server.
   above the sampled comm size. Finer growth (k log_k p, effects that show
   only at large p) needs cost models per algorithm.
 - The v1 p90 error estimate is unreliable (few random checks).
-- **Algorithm parameters** (§12): the candidate table covers circ_graph and
-  the radix algorithms; the trees, rings and ibcast scatterv_allgatherv come
-  later, and the catalog may later supply the candidates. Scaling past the
+- **Algorithm parameters** (§12): the candidate table covers circ_graph,
+  the radix algorithms and bcast tree and pipelined_tree; the other trees,
+  rings and ibcast scatterv_allgatherv come later, and the catalog may later supply the candidates. Scaling past the
   domain has one example shape and no evidence gate yet. Measuring sets the
   parameters per request by CVAR; an inner call that reaches a tuned
   algorithm runs at the inner selection's parameters for it (its leaf or

@@ -165,7 +165,11 @@ class param_truth:
             def eff(v):
                 v = x.canon(v, p, m)
                 return m if x.kind == "chunk" and v == 0 else v
-            f *= 1 + PENALTY * abs(math.log2(eff(theta[x.name]) + 1) - math.log2(eff(best[x.name]) + 1))
+            a, b = eff(theta[x.name]), eff(best[x.name])
+            if isinstance(a, str) or isinstance(b, str):        # an enum: wrong costs one step
+                f *= 1 + PENALTY * (a != b)
+            else:
+                f *= 1 + PENALTY * abs(math.log2(a + 1) - math.log2(b + 1))
         return f
 
 

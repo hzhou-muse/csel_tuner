@@ -51,10 +51,12 @@ def parse_args(argv=None):
     g.add_argument("--batches", type=int, default=5)
     g.add_argument("--timeout", type=float, default=300)
     g.add_argument("--max-req-s", type=float, metavar="SEC")
+    g.add_argument("--max-crashes", type=int, default=20)
     g = ap.add_argument_group("synthetic")
     g.add_argument("--synthetic", action="store_true")
     g.add_argument("--seed", type=int, default=0)
     g.add_argument("--noise", type=float, default=0.01)
+    g.add_argument("--synthetic-crash", default="", metavar="KEY=VALUE,...")
     a = ap.parse_args(argv)
     if not a.out.endswith(".model"):
         print(f"warning: --out {a.out}: a parameter file is collparam/2 text; name it *.model", file=sys.stderr)

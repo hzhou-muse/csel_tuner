@@ -12,7 +12,10 @@ parameter with its CVAR (the catalog's `cvar_params`), MPICH's default and
 the values to try. An algorithm's candidates are every combination of its
 values, so two parameters give tens of candidates. The table also says how
 a value acts at a point (`chunk`: 0 or at least m is one block; `radix`: at
-least p acts as p), so a cell measures each distinct form once, and lists
+least p acts as p; `JOINT` for parameters that act together, such as a
+tree's type and k: kary k >= p-1 and knomial k >= p are flat), so a cell
+measures each distinct form once; `VALID` drops combinations MPICH refuses
+(knomial with k < 2). Enum values (`tree_type`) are names. It also lists
 the **twins**: nonblocking algorithms that run a blocking algorithm's
 schedule and take its tree under their own CVAR names.
 

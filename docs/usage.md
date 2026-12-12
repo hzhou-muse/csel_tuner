@@ -590,7 +590,7 @@ bin/colltree s1.model --node-aware --out tuning.json    # mapped leaves {} plus 
 | `--algs OP:ALG,...` | | the algorithms to tune, from the candidate table (`csel_tuner/param_candidates.py`); `all`: the whole table. A twin (e.g. `iallreduce:tsp_recexch`) takes its blocking twin's tree |
 | `--own-twins OP:ALG,...` | | measure these twins on their own (their twin's candidates, their own CVARs) |
 | `--launch` | `host` | the launch kind: `host`, `gpu`, `device`; one per run, a unit per collective and launch kind in the output |
-| `--out FILE` | | the collparam/2 file; an existing file keeps its other units and algorithms |
+| `--out FILE` | | the collparam/2 file; an existing file keeps its other units and algorithms (they win over `--model`'s copies, so second launches of sibling algorithms can share one `--out`) |
 | `--model FILE` | | measure the file's survivors again in another launch (no screen) and fit both launches (the least time per cell); `--out` must be another file |
 | `--refit` | off | with `--model`: refit from its measurements, measuring nothing (e.g. with other tree options) |
 | `--catalog PATH` | | check the table's parameters and CVARs against the catalog; an algorithm the catalog lacks is skipped |
@@ -605,7 +605,8 @@ bin/colltree s1.model --node-aware --out tuning.json    # mapped leaves {} plus 
 | `--plan` | | print each algorithm's requests and node-hours (`--req-s`: seconds per request on the system; needs `--nodes`, `--ppn`) and, with `--max-node-h`, the algorithms packed into launches; measures nothing |
 | `--log`, `--resume`, `--deadline` | | one journal for the run (§6.5); a resumed run must keep its settings |
 | `--max-req-s SEC` | off | leave out a candidate at a layout's larger sizes once its next request is predicted (its last request's wall time scaled by the size ratio) above SEC; such points are journaled as `guarded` (a resume keeps them) and count as failed in the screen and the fit |
-| `--synthetic` | off | answer from the parameters' ground truth (design.md §14; `--seed`, `--noise`, `--nodes` 4, `--ppn` 8) |
+| `--max-crashes` | 20 | after a batch fails, its requests go one at a time, and a dead server is restarted before each, so a crash is journaled (`server crashed: ...`) against the request that caused it; past this many crashes the run stops like at a deadline (`--resume` continues) |
+| `--synthetic` | off | answer from the parameters' ground truth (design.md §14; `--seed`, `--noise`, `--nodes` 4, `--ppn` 8; `--synthetic-crash KEY=VALUE,...` makes a matching request kill the server, for tests) |
 | `--site`, `--nodes`, `--ppn`, `--launcher`, `--env`, `--server`, `--max-m`, `--batches`, `--timeout` | | as collmodel's |
 
 - It prints per algorithm the screen (candidates near a best, kept, the
