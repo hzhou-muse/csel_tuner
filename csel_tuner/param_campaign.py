@@ -199,7 +199,8 @@ SKIP_OPS = {">=": lambda a, b: a >= b, "<=": lambda a, b: a <= b, ">": lambda a,
 
 def parse_skip(rules):
     # --skip OP:ALG:COND[&COND...], COND PARAM(>=|<=|>|<|=)VALUE: candidates whose theta at a cell (after the
-    # canon) matches every COND are not sent there (a known crash); journaled as "skipped", counted as failed
+    # canon) matches every COND are not sent there (a known crash); journaled as "skipped", counted as failed.
+    # PARAM is a parameter of the algorithm or a field of the cell: m, p, N, ppn
     out = []
     for rule in rules or []:
         f = rule.split(":", 2)
@@ -220,10 +221,12 @@ def parse_skip(rules):
     return out
 
 
-def skip_rule(rules, op, alg, th):
+def skip_rule(rules, op, alg, th, cell):
     for o, al, conds, rule in rules:
-        if o == op and al == alg and all(k in th and type(th[k]) is type(v) and SKIP_OPS[c](th[k], v)
-                                         for k, c, v in conds):
+        if o != op or al != alg:
+            continue
+        x = dict(cell, **th)
+        if all(k in x and type(x[k]) is type(v) and SKIP_OPS[c](x[k], v) for k, c, v in conds):
             return rule
     return None
 
@@ -247,7 +250,8 @@ class measurer:
         todo = []
         for i, r in enumerate(reqs):
             rep = self.journal.take(r)
-            rule = skip_rule(self.skip, t.op, t.alg, thetas[i]) if rep is None else None
+            rule = skip_rule(self.skip, t.op, t.alg, thetas[i],
+                                                 {"m": m, "p": n * q, "N": n, "ppn": q}) if rep is None else None
             if rule:
                 rep = {"status": "skipped", "msg": "left out by --skip " + rule, "wall_us": 0.0}
                 self.journal.write({"req": r, "rep": rep})

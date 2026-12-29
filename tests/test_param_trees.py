@@ -385,6 +385,13 @@ def test_skip():
                            for r in bad)
         assert not [r for r in rows
                     if r["rep"]["status"] == "ok" and r["req"]["cvar.MPIR_CVAR_IGATHER_TREE_KVAL"] >= 16]
+        # a condition on the cell: only at p=32
+        tool("algoparam", "--synthetic", "--algs", "igather:tsp_tree", *SMALL, "--max-crashes", "0",
+             "--synthetic-crash", "cvar.MPIR_CVAR_IGATHER_TREE_KVAL=16,p=32", "--skip", "igather:tsp_tree:k=16&p=32",
+             "--out", p("c.model"), "--log", p("c.log"))
+        rows = [json.loads(line) for line in open(p("c.log")) if '"req"' in line]
+        bad = [r for r in rows if r["rep"]["status"] != "ok"]
+        assert bad and all(r["rep"]["status"] == "skipped" and r["req"]["p"] == 32 for r in bad)
         r = tool("algoparam", "--synthetic", "--algs", "igather:tsp_tree", *SMALL, "--skip", "igather:tsp_tree:k",
                  "--out", p("b.model"), check=False)
         assert r.returncode == 2 and "--skip" in r.stderr
