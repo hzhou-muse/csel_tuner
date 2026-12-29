@@ -372,6 +372,24 @@ def test_server_crash():
         assert r.returncode == 1 and "more than --max-crashes 0" in r.stderr and not os.path.exists(p("b.model"))
 
 
+def test_skip():
+    # --skip leaves a known crash out: no request is sent, the rows are journaled as skipped, no crash happens
+    with tempfile.TemporaryDirectory() as tmp:
+        p = lambda x: os.path.join(tmp, x)
+        tool("algoparam", "--synthetic", "--algs", "igather:tsp_tree", *SMALL, "--max-crashes", "0",
+             "--synthetic-crash", "cvar.MPIR_CVAR_IGATHER_TREE_KVAL=16,p=32", "--skip", "igather:tsp_tree:k>=16",
+             "--out", p("a.model"), "--log", p("a.log"))
+        rows = [json.loads(line) for line in open(p("a.log")) if '"req"' in line]
+        bad = [r for r in rows if r["rep"]["status"] != "ok"]
+        assert bad and all(r["rep"]["status"] == "skipped" and r["req"]["cvar.MPIR_CVAR_IGATHER_TREE_KVAL"] >= 16
+                           for r in bad)
+        assert not [r for r in rows
+                    if r["rep"]["status"] == "ok" and r["req"]["cvar.MPIR_CVAR_IGATHER_TREE_KVAL"] >= 16]
+        r = tool("algoparam", "--synthetic", "--algs", "igather:tsp_tree", *SMALL, "--skip", "igather:tsp_tree:k",
+                 "--out", p("b.model"), check=False)
+        assert r.returncode == 2 and "--skip" in r.stderr
+
+
 def test_sibling_launches():
     # second launches of two algorithms of one collective, one at a time into one --out: each keeps its own
     with tempfile.TemporaryDirectory() as tmp:

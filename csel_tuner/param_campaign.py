@@ -1,6 +1,7 @@
 import copy
 import math
 import os
+import re
 import sys
 import time
 
@@ -192,10 +193,46 @@ class synthetic_transport:
 # ---- measuring -----------------------------------------------------------------------------
 
 
+SKIP_OPS = {">=": lambda a, b: a >= b, "<=": lambda a, b: a <= b, ">": lambda a, b: a > b,
+            "<": lambda a, b: a < b, "=": lambda a, b: a == b}
+
+
+def parse_skip(rules):
+    # --skip OP:ALG:COND[&COND...], COND PARAM(>=|<=|>|<|=)VALUE: candidates whose theta at a cell (after the
+    # canon) matches every COND are not sent there (a known crash); journaled as "skipped", counted as failed
+    out = []
+    for rule in rules or []:
+        f = rule.split(":", 2)
+        if len(f) != 3 or not f[2]:
+            raise ValueError(f"--skip {rule}: OP:ALG:PARAM>=VALUE[&...]")
+        conds = []
+        for c in f[2].split("&"):
+            mt = re.fullmatch(r"(\w+)(>=|<=|>|<|=)(.+)", c)
+            if not mt:
+                raise ValueError(f"--skip {rule}: condition {c!r} is not PARAM(>=|<=|>|<|=)VALUE")
+            v = mt.group(3)
+            try:
+                v = int(v)
+            except ValueError:
+                pass
+            conds.append((mt.group(1), mt.group(2), v))
+        out.append((f[0], f[1], conds, rule))
+    return out
+
+
+def skip_rule(rules, op, alg, th):
+    for o, al, conds, rule in rules:
+        if o == op and al == alg and all(k in th and type(th[k]) is type(v) and SKIP_OPS[c](th[k], v)
+                                         for k, c, v in conds):
+            return rule
+    return None
+
+
 class measurer:
     def __init__(self, a, transport, journal):
         self.a, self.tr, self.journal = a, transport, journal
-        self.n_sent = self.n_cached = self.n_guarded = self.n_crashes = 0
+        self.n_sent = self.n_cached = self.n_guarded = self.n_crashes = self.n_skipped = 0
+        self.skip = parse_skip(getattr(a, "skip", None))
         self.max_crashes = getattr(a, "max_crashes", 20)
         self.wall_us = 0.0
         self.deadline = time.time() + a.deadline if a.deadline else None
@@ -210,7 +247,13 @@ class measurer:
         todo = []
         for i, r in enumerate(reqs):
             rep = self.journal.take(r)
-            if rep is None and skip and i in skip:
+            rule = skip_rule(self.skip, t.op, t.alg, thetas[i]) if rep is None else None
+            if rule:
+                rep = {"status": "skipped", "msg": "left out by --skip " + rule, "wall_us": 0.0}
+                self.journal.write({"req": r, "rep": rep})
+                self.n_skipped += 1
+                out[i] = rep
+            elif rep is None and skip and i in skip:
                 rep = {"status": "guarded", "msg": "request predicted %.3g s, above --max-req-s %g"
                        % (skip[i], self.max_req_s), "wall_us": 0.0}
                 self.journal.write({"req": r, "rep": rep})
@@ -223,6 +266,8 @@ class measurer:
                 self.n_cached += 1
                 if rep.get("status") == "guarded":
                     self.n_guarded += 1
+                elif rep.get("status") == "skipped":
+                    self.n_skipped += 1
         if todo:
             if self.deadline and time.time() > self.deadline:
                 raise Deadline()
@@ -467,6 +512,7 @@ def run_alg(t, m, a, job, u):
         g = grid(layouts, sizes, a, over)
     lines = []
     g0 = m.n_guarded if m is not None else 0
+    s0 = m.n_skipped if m is not None else 0
     if again:
         if x.fit is None or "survivors" not in x.fit.report:
             sys.exit(f"--model: {t.name} has no fit to take its survivors from")
@@ -501,6 +547,8 @@ def run_alg(t, m, a, job, u):
     if m is not None and m.n_guarded > g0:
         lines.append(f"  guard: {m.n_guarded - g0} requests left out (predicted above --max-req-s {m.max_req_s:g} s, "
                      f"at a layout's larger sizes), counted as failed")
+    if m is not None and m.n_skipped > s0:
+        lines.append(f"  skip: {m.n_skipped - s0} requests left out by --skip, counted as failed")
     return x, lines
 
 
@@ -519,6 +567,8 @@ def run(a):
                     start=round(time.time(), 3), base=model_file.sha256_of(a.model)[:16] if a.model else None)
     if getattr(a, "max_req_s", None) is not None:     # only when given; not a resume key (guarded requests stay)
         settings["max_req_s"] = a.max_req_s
+    if getattr(a, "skip", None):                      # likewise: skipped requests are journaled as such
+        settings["skip"] = a.skip
     if journal.jobs:
         diff = [k for k in SAME_ON_RESUME + ["base"] if journal.jobs[0].get(k) != settings.get(k)]
         if diff:

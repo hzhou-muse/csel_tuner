@@ -52,6 +52,7 @@ def parse_args(argv=None):
     g.add_argument("--timeout", type=float, default=300)
     g.add_argument("--max-req-s", type=float, metavar="SEC")
     g.add_argument("--max-crashes", type=int, default=20)
+    g.add_argument("--skip", action="append", default=[], metavar="OP:ALG:PARAM>=VALUE[&...]")
     g = ap.add_argument_group("synthetic")
     g.add_argument("--synthetic", action="store_true")
     g.add_argument("--seed", type=int, default=0)
@@ -68,6 +69,11 @@ def parse_args(argv=None):
             float(f[2])
         except ValueError:
             ap.error(f"--scale {s}: B is a number")
+    from csel_tuner.param_campaign import parse_skip
+    try:
+        parse_skip(a.skip)
+    except ValueError as e:
+        ap.error(str(e))
     if a.refit and not a.model:
         ap.error("--refit needs --model (the measurements to refit)")
     if a.model and os.path.abspath(a.model) == os.path.abspath(a.out) and not a.refit:
