@@ -397,6 +397,24 @@ def test_skip():
         assert r.returncode == 2 and "--skip" in r.stderr
 
 
+def test_resume_larger_cap():
+    # a rerun with a larger --cap from a journal of the same points takes every answered request, in any order
+    with tempfile.TemporaryDirectory() as tmp:
+        p = lambda x: os.path.join(tmp, x)
+        base = ["algoparam", "--synthetic", "--algs", "bcast:pipelined_tree", *SMALL, "--keep-tol", "0.5"]
+        tool(*base, "--out", p("a.model"), "--log", p("a.log"))
+        head, *rows = open(p("a.log")).read().splitlines()
+        h = json.loads(head)
+        h["job"]["cap"] = 20
+        with open(p("b.log"), "w") as f:
+            f.write("\n".join([json.dumps(h)] + rows) + "\n")
+        r = tool(*base, "--cap", "20", "--out", p("b.model"), "--log", p("b.log"), "--resume")
+        tool(*base, "--cap", "20", "--out", p("c.model"))
+        assert " 0 from the journal" not in r.stderr + r.stdout
+        (b,), (c,) = model_file.load(p("b.model")), model_file.load(p("c.model"))
+        assert b.models["pipelined_tree"].fit.hash == c.models["pipelined_tree"].fit.hash
+
+
 def test_sibling_launches():
     # second launches of two algorithms of one collective, one at a time into one --out: each keeps its own
     with tempfile.TemporaryDirectory() as tmp:

@@ -566,6 +566,9 @@ def run(a):
     if any(not isinstance(u, param_variant) for u in old + (base or [])):
         sys.exit(f"{a.out if not base else a.model}: not a parameter file (collparam/2)")
     journal = Journal(a.log, a.resume)
+    # a reply is a function of its request alone (cell, theta): take every request the journal answers, in any
+    # order, not only its prefix (e.g. a rerun with a larger --cap from a journal of the same points)
+    journal.salvage = bool(a.resume)
     settings = {k: getattr(a, k) for k in SAME_ON_RESUME if k not in ("algs", "screen")}
     settings.update(algs=[t.name for t in algs], screen=[a.screen_nodes, a.screen_ppn], tool=VERSION,
                     start=round(time.time(), 3), base=model_file.sha256_of(a.model)[:16] if a.model else None)
